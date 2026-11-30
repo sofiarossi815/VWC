@@ -912,20 +912,33 @@ def SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, stack, ou
 '''
 Funzione per riprovare il salvataggio del raster
 '''
+_MOUNT_ERRORS = ("Transport endpoint", "Input/output error")
+
+
 def to_raster_with_retry(frame, path, local_fallback_dir, max_retries=10, delay=5):
+    """Scrive frame in path (di solito sulla share /hav).
+    - errore di mount (Transport endpoint / Input/output error): ritenta fino a max_retries volte
+    - altro errore di I/O (cartella non creabile, permessi, share non montata): nessun retry
+    In entrambi i casi, se la scrittura non riesce, scrive in local_fallback_dir con lo stesso nome.
+    Gli errori che non sono di I/O (es. dtype non supportato) vengono rilanciati."""
+    reason = f"mount non disponibile dopo {max_retries} tentativi"
     for attempt in range(max_retries):
         try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
             frame.rio.to_raster(path)
             return
         except Exception as e:
-            if "Transport endpoint" in str(e) or "Input/output error" in str(e):
+            if any(s in str(e) for s in _MOUNT_ERRORS):
                 print(f"Mount issue on attempt {attempt+1}, retrying in {delay}s...")
                 time.sleep(delay)
+            elif isinstance(e, (OSError, rasterio.errors.RasterioIOError)):
+                reason = f"errore di I/O: {e}"
+                break
             else:
                 raise
     os.makedirs(local_fallback_dir, exist_ok=True)
     local_path = os.path.join(local_fallback_dir, os.path.basename(path))
-    print(f"Mount still down after {max_retries} retries  writing locally to {local_path}")
+    logging.warning(f"Scrittura su {path} non riuscita ({reason}): salvo in locale {local_path}")
     frame.rio.to_raster(local_path)
 
 
@@ -934,10 +947,13 @@ Funzione per convertire uno stack di raster in geotiff
 '''
 
 def save_stack_as_geotiffs(vwc_stack, output_folder="folder", folder_fallback="folder_fallback", param="VWC"):
-    if not os.path.exists(output_folder):
-        os.makedirs(output_folder)
-    if not os.path.exists(folder_fallback):
-        os.makedirs(folder_fallback)
+    # La cartella principale può essere sulla share /hav: se non è creabile, i file
+    # vanno in folder_fallback (gestito da to_raster_with_retry)
+    try:
+        os.makedirs(output_folder, exist_ok=True)
+    except OSError as e:
+        logging.warning(f"Cartella {output_folder} non creabile ({e}): uso {folder_fallback}")
+    os.makedirs(folder_fallback, exist_ok=True)
 
     for t in range(len(vwc_stack.time)):
         date_str   = str(vwc_stack.time.values[t])[:10]
@@ -958,12 +974,22 @@ def save_stack_as_geotiffs(vwc_stack, output_folder="folder", folder_fallback="f
 '''
 Funzione per salvare un raster sulla base di un raster di riferimento
 '''
-def save_raster(result_dataarray, reference_path, output_filename, local_fallback_dir=None):
+def save_raster(result_dataarray, reference_path, output_filename, local_fallback_dir=None,
+                fill_nan=False, nodata=-9999):
+    """Salva una mappa 2D con il CRS del raster di riferimento; nodata dichiarato = -9999.
+    fill_nan=True: nei float i NaN vengono scritti come nodata, così NaN e -9999 hanno lo
+    stesso significato nel file (QGIS/GDAL e open_raster li riconoscono entrambi come nodata).
+    Con fill_nan=True l'array in ingresso non viene modificato.
+    Default False per compatibilità con gli script precedenti (i NaN restano NaN nel file)."""
+    if fill_nan:
+        result_dataarray = result_dataarray.copy()
+        if np.issubdtype(result_dataarray.dtype, np.floating):
+            result_dataarray = result_dataarray.fillna(nodata)
 
     with xr.open_dataset(reference_path, engine="rasterio") as ref_ds:
         result_dataarray.rio.write_crs(ref_ds.rio.crs, inplace=True)
         result_dataarray.rio.set_spatial_dims(x_dim='x', y_dim='y', inplace=True)
-        result_dataarray = result_dataarray.rio.write_nodata(-9999, inplace=True)
+        result_dataarray = result_dataarray.rio.write_nodata(nodata, inplace=True)
     max_retries=10
     delay=5
     if local_fallback_dir is not None:

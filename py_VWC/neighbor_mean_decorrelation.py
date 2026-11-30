@@ -120,7 +120,7 @@ def preprocess(z):
 
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
-SITO = "Cologne"
+SITO = "JDS"
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -137,8 +137,8 @@ if SENS == 'S1':
 
     if SITO == 'JDS':
         RONs = ['A117']
-        ANNI = [ 2021, 2022, 2023, 2024, 2025]
-        ANNI = [ 2020]
+        ANNI = [ 2020, 2021, 2022, 2023, 2024, 2025]
+
 elif SENS == 'SAO1':
     if SITO == 'ApulianTav':
             RONs = ['AS4', 'AS3', ]

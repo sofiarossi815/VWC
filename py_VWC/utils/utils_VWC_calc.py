@@ -3,6 +3,7 @@ import re
 import sys
 import time
 import logging
+import warnings
 import xarray as xr
 # Aggiunge la cartella radice del progetto al path
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -111,6 +112,117 @@ def calc_roughness_alpha2(vv, alpha2):
     roughness = vv/alpha2
     return roughness
 
+
+'''
+Flag di qualità della roughness (M1) - solo segnalazione: R e VWC non vengono modificati.
+La R usata resta la media di R(t-1) e R(t-2); la mappa indica i pixel in cui è sospetta.
+'''
+# Etichette della mappa mappa_roughness_flags
+R_FLAG_OK             = 0       # R plausibile
+R_FLAG_OUTLIER        = 1       # R anomala rispetto alla scena (|z| robusto in log10 > z_thresh)
+R_FLAG_SSM_FLOOR      = 2       # SSM al minimo del prodotto in t-1 o t-2 (R derivata da SSM al minimo)
+R_FLAG_OUTLIER_FLOOR  = 3       # entrambe le condizioni
+R_FLAG_INVALID        = 4       # R non calcolabile (NaN o <= 0): VWC non valutato
+R_FLAG_NODATA         = -9999   # pixel senza bare2veg
+
+
+def flag_roughness(r1, r2, ssm1, ssm2, calib_mask, ssm_floor=150, z_thresh=4.0):
+    """
+    r1, r2     : roughness in t-1 e t-2 (2D)
+    ssm1, ssm2 : SSM alle stesse date, nelle unità del prodotto (150 = 0.015)
+    calib_mask : True dove esiste bare2veg
+    Restituisce (flag, riepilogo): flag int16 con le etichette R_FLAG_*, riepilogo dict di conteggi.
+    """
+    arr = lambda x: np.asarray(getattr(x, "values", x), dtype=np.float64)
+    R1, R2, S1, S2 = arr(r1), arr(r2), arr(ssm1), arr(ssm2)
+    calib = np.asarray(calib_mask, dtype=bool)
+
+    r_mean = (R1 + R2) / 2                      # stessa R usata nel calcolo del VWC
+    valid = calib & np.isfinite(r_mean) & (r_mean > 0)
+    at_floor = calib & ((S1 <= ssm_floor) | (S2 <= ssm_floor))   # NaN -> False
+
+    outlier = np.zeros(r_mean.shape, dtype=bool)
+    if valid.sum() >= 10:
+        lr = np.log10(r_mean[valid])
+        med = np.median(lr)
+        mad = np.median(np.abs(lr - med)) * 1.4826
+        if mad > 0:
+            outlier[valid] = np.abs(lr - med) / mad > z_thresh
+
+    flag = np.full(r_mean.shape, R_FLAG_NODATA, dtype=np.int16)
+    flag[valid] = R_FLAG_OK
+    flag[valid & outlier & ~at_floor] = R_FLAG_OUTLIER
+    flag[valid & ~outlier & at_floor] = R_FLAG_SSM_FLOOR
+    flag[valid & outlier & at_floor] = R_FLAG_OUTLIER_FLOOR
+    flag[calib & ~valid] = R_FLAG_INVALID
+
+    summary = {name: int((flag == code).sum()) for name, code in
+               [("ok", R_FLAG_OK), ("anomala", R_FLAG_OUTLIER), ("SSM al minimo", R_FLAG_SSM_FLOOR),
+                ("anomala + SSM al minimo", R_FLAG_OUTLIER_FLOOR), ("non calcolabile", R_FLAG_INVALID)]}
+    summary["calibrati"] = int(calib.sum())
+    return flag, summary
+
+
+'''
+(M2) VWC iniziale della fase di volume (al passaggio att->vol), catena "cieca" (senza landuse):
+  0 = valore proprio del pixel a att->vol (o fino a 2 frame prima, ffill in get_vwc_att2vol)
+  1 = mediana locale dei valori propri validi in una finestra window x window
+      (almeno min_px vicini validi)
+  2 = mediana di scena dei valori propri validi (solo pixel con att->vol rilevato)
+  3 = nessun valore disponibile: VWC iniziale NaN
+  -9999 = pixel senza att->vol
+'''
+START_SRC_OWN     = 0
+START_SRC_LOCAL   = 1
+START_SRC_SCENE   = 2
+START_SRC_NONE    = 3
+START_SRC_NODATA  = -9999
+
+
+def fill_vwc_start(vwc_start, calib_mask, min_val=0.0, window=5, min_px=3):
+    v = np.asarray(vwc_start, dtype=np.float32)
+    calib = np.asarray(calib_mask, dtype=bool)
+    own = calib & np.isfinite(v) & (v >= min_val)
+
+    out = np.full(v.shape, np.nan, dtype=np.float32)
+    src = np.full(v.shape, START_SRC_NODATA, dtype=np.int16)
+    out[own] = v[own]
+    src[own] = START_SRC_OWN
+
+    # mediana locale: solo valori propri validi, calcolata solo dove serve
+    need = calib & ~own
+    if need.any() and own.any():
+        r = window // 2
+        own_vals = np.where(own, v, np.nan)
+        padded = np.pad(own_vals, r, mode="constant", constant_values=np.nan)
+        win = np.lib.stride_tricks.sliding_window_view(padded, (window, window))
+        rows, cols = np.nonzero(need)
+        w = win[rows, cols].reshape(len(rows), -1)
+        n_ok = np.isfinite(w).sum(axis=1)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)   # finestre tutte NaN
+            med = np.nanmedian(w, axis=1)
+        use = n_ok >= min_px
+        out[rows[use], cols[use]] = med[use]
+        src[rows[use], cols[use]] = START_SRC_LOCAL
+
+    # mediana di scena sui soli pixel con att->vol e valore proprio valido
+    need = calib & (src == START_SRC_NODATA)
+    scene_median = float(np.median(v[own])) if own.any() else np.nan
+    if need.any():
+        if np.isfinite(scene_median):
+            out[need] = scene_median
+            src[need] = START_SRC_SCENE
+        else:
+            src[need] = START_SRC_NONE
+
+    summary = {name: int((src == code).sum()) for name, code in
+               [("proprio", START_SRC_OWN), ("mediana locale", START_SRC_LOCAL),
+                ("mediana scena", START_SRC_SCENE), ("nessuno (NaN)", START_SRC_NONE)]}
+    summary["att2vol"] = int(calib.sum())
+    summary["mediana_scena"] = scene_median
+    return out, src, summary
+
 '''
 Funzione per il calcolo di tau a partire da alpha2
 '''
@@ -128,7 +240,7 @@ def compute_VWC(vv, ssm, clay, sand, inc, roughness, bpp, sens, pol):
     #alpha2 = ssm2alpha2(ssm_norm, sens, pol, sand_norm, clay_norm, inc)
     alpha2 = ssm2alpha2_MIR(ssm_norm, sens, pol, clay_norm, inc)
     tau = np.sqrt(vv/(alpha2*roughness))
-    vwc = np.log(1/tau)/(2 * bpp * 1/np.cos(inc))
+    vwc = np.log(1/tau)/(bpp * 1/np.cos(inc))
 
     return vwc
 
@@ -138,7 +250,7 @@ Funzione per implementare il calcolo del VWC a partire dalla stima di alpha2
 def compute_VWC_alpha2(vv, alpha2, inc, roughness, bpp):
 
     tau = np.sqrt(vv/(alpha2*roughness))
-    vwc = np.log(1/tau)/(2 * bpp * 1/np.cos(inc))
+    vwc = np.log(1/tau)/(bpp * 1/np.cos(inc))
 
     return vwc
 
@@ -696,6 +808,10 @@ def run_dynamic_VWC_volume_smoothing_Taylor(stack_vv, stack_vh, df_inc, calib_t_
                     where=valid
                 )
 
+                # Esponente del modello di volume in VH: b * VWC * secθ (scelta voluta per il VH).
+                # NB: diverso dal modello di suolo attenuato in VV (compute_VWC_alpha2), dove
+                # l'attenuazione two-way è exp(-2 b VWC secθ). Con lo stesso valore di b, qui
+                # l'attenuazione è quindi la metà di quella usata in VV.
                 x_i = b * vwc_i * (1/np.cos(inc_vol))
 
                 A = np.exp(-x_i)

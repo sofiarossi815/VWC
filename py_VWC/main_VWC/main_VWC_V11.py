@@ -2,7 +2,7 @@
 main_VWC_V11.py  (derivato da main_VWC_V10.py, revisione del 27/11/2026)
 
 Modifiche rispetto a V10 (riferimenti al documento Review_main_VWC_V10.docx):
-- S2  volume: b = bpp/3 (stesso valore di bpp_vol) al posto di 0.8 fisso
+- S2  volume: b = bpp_vol = bpp * BPP_VOL_RATIO al posto di 0.8 fisso
 - S3  roughness (bare2veg, R1/R2/R3, roughness pre-vegetazione) calcolata su sigma0 e alpha2 NON smoothati;
       lo smoothing (3 frame) resta per il calcolo del VWC. alpha2 ora è allineato a VV prima dello smoothing.
 - S5  output VWC: 0 dove non c'è vegetazione (t <= bare2veg, t > veg2bare), NaN dove non valutato (niente fillna(0))
@@ -19,6 +19,41 @@ Modifiche rispetto a V10 (riferimenti al documento Review_main_VWC_V10.docx):
 - R5  logging configurato (console + file per anno/traccia)
 - R7  log degli errori scritto nella cartella delle mappe di roughness
 - R8  M_FINE definito una sola volta
+
+Revisione del 30/11/2026 (report di revisione di V11):
+- H1  share /hav non disponibile: le cartelle su /hav sono create solo se possibile; mappe, stack,
+      file delle date e log di esecuzione ricadono sulle cartelle locali (*_f), compresa la
+      roughness pre-vegetazione (prima il fallback puntava di nuovo a /hav)
+- H2  ciclo 2: mappa "bare2veg_no_prev_cycle" (1 = bare2veg trovato in un pixel senza ciclo 1,
+      0 = con ciclo 1, -9999 = nessun bare2veg) e conteggio nel log dei controlli
+- H3  nodata unico nelle mappe salvate: -9999 dichiarato, NaN scritti come -9999 (save_map)
+- H4  bpp_map costante nel tempo: scelta voluta, documentata allo STEP 7
+- Inversione suolo attenuato (compute_VWC_alpha2): VWC = ln(1/gamma) / (b secθ), con
+      gamma = sqrt(sigma0 / (alpha2 R)) trasmissività one-way (WCM, tau = b VWC). Prima il
+      denominatore era 2 b secθ (fattore 2 contato due volte, VWC dimezzato): i risultati
+      precedenti con b equivalgono a quelli attuali con 2b.
+- M1  mappa_roughness_flags a etichette (solo segnalazione, R e VWC invariati): 0 ok, 1 R anomala
+      (|z| robusto log10 > ROUGH_Z_THRESH), 2 SSM al minimo (<= SSM_FLOOR) in t-1/t-2, 3 entrambe,
+      4 R non calcolabile, -9999 senza bare2veg. Sostituisce il flag su alpha2 basso (soglia
+      non significativa: alpha2 deriva da SSM, che ha minimo 0.015)
+- M4  LOAD_IN_MEMORY: stack caricati in RAM dopo allineamento e smoothing (to_memory, con log di
+      dimensione e tempo). Prima gli stack lazy (dask) venivano riletti da /hav a ogni .any()
+- M2  VWC iniziale della fase di volume (fill_vwc_start), catena senza landuse: valore proprio a
+      att->vol -> mediana locale START_WINDOW x START_WINDOW dei valori propri -> mediana di scena
+      dei valori propri (solo pixel con att->vol) -> NaN (prima: fallback fisso 1.0). Soglia
+      VWC_START_MIN = 0 (prima 0.3). Mappa mappa_VWC_start_source: 0 proprio, 1 mediana locale,
+      2 mediana scena, 3 nessun valore (NaN), -9999 senza att->vol
+- Query VH di classe (get_masking_data): nell'estensione dei cicli il flag era masked = 1, ma nel DB
+      le mappe *.vh.GTC.ScattClass.img hanno masked = 2 (masked = 1 non esiste per vh): la query
+      tornava vuota, lo stack VH_m restava NaN nei mesi aggiunti e run_dynamic_masking annullava
+      il VWC di suolo attenuato in quei frame. Ora un solo flag MASKED_VH_CLASS = 2 (e MASKED_VHVV = 0)
+- Parametri b come V10 (validati con dati in situ): B_VOLUME = 0.8 solo nel modello di volume
+      VH (Taylor); BPP_VOL_RATIO = 1/3 nei pixel con att2vol (suolo attenuato e VWC iniziale);
+      bpp_list invariati (con la formula corretta il VWC di suolo è il doppio di V10 a parità di bpp)
+      dei rilevatori di transizione (~T²/2 letture invece di T). Stack non smoothati liberati
+      dopo lo STEP 3. Risultati identici.
+- bpp_list ripristinate ai valori testati; BPP_VOL_RATIO = 1 (stesso b in fase di suolo
+      attenuato e di volume, prima 1/3)
 """
 import os
 import re
@@ -53,7 +88,7 @@ from py_VWC.utils.utils_check import *
 from py_VWC.utils.utils_check import _report   # i nomi con "_" non sono esportati da import *
 from dateutil.relativedelta import relativedelta
 import datetime
-import traceback, gc
+import traceback, gc, time
 
 ############################################
 # -------------- PARAMETERS ----------------
@@ -61,30 +96,33 @@ import traceback, gc
 
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
-SITO = "Cologne"
+SITO = "ApulianTav"
 
 SENS = 'S1'
 POL = 'VV'
 
 if SITO == 'ApulianTav':
     RONs = [ 'D124', 'A146']
-    #bpp_list = [0.12, 0.1]
-    bpp_list = [0.06, 0.05]
-    ANNI = [2015, 2016, 2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
-    #ANNI = [ 2022]
+    bpp_list = [0.12, 0.1]
+
+    #ANNI = [2015, 2016, 2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
+    ANNI = [2021, 2022]
 if SITO == 'Cologne':
     RONs = [ 'D37', 'A88', 'D139']
     ANNI = [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023]
-    #bpp_list = [ 0.1,0.12, 0.14, 0.2]
-    bpp_list = [ 0.05, 0.06, 0.07]
+    ANNI = [2017]
+    bpp_list = [ 0.1, 0.12, 0.14]
+
 if SITO == 'JDS':
     RONs = [ 'D95', 'A117']
     ANNI = [ 2021]
-    bpp_list = [ 0.1,0.12, 0.14, 0.2]
+    bpp_list = [ 0.1, 0.12, 0.14]
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
+MASKED_VH_CLASS = 2   # flag 'masked' nel DB delle mappe di classe VH (*.vh.GTC.ScattClass.img: 0 nodata, 1, 2 = volume)
+MASKED_VHVV     = 0   # flag 'masked' dei rapporti VH/VV usati
 
-version = '_V12'
+version = '_V13'
 M_INIZIO = 1
 M_FINE = 10     # (R8) definito una sola volta
 
@@ -96,10 +134,20 @@ months_extend   = 6  # mesi da aggiungere ad ogni ciclo
 SOGLIA_BARE       = 10**(-7.7/10)   # VH/VV lineare: sotto = suolo nudo
 SMOOTH_WINDOW     = 3               # frame, media mobile centrata usata per il VWC
 MIN_VOLUME_WINDOW = 3               # (S10) frame minimi tra att2vol e vol2att, usato in vol2att e nel merge
-BPP_VOL_RATIO     = 1               # bpp in fase di volume = bpp * BPP_VOL_RATIO (anche b del modello di volume, S2)
-VWC_START_MIN     = 0.3             # VWC iniziale minimo considerato fisico
+BPP_VOL_RATIO     = 1/3             # b nei pixel con att2vol (suolo attenuato e VWC iniziale) = bpp * BPP_VOL_RATIO (come V10)
+B_VOLUME          = 0.8             # b del modello di volume VH (Taylor), fisso come in V10; None = bpp * BPP_VOL_RATIO
+VWC_START_MIN     = 0.0             # (M2) VWC iniziale minimo accettato (per ora nessuna soglia: >0 già in get_vwc_att2vol)
+START_WINDOW      = 5               # (M2) finestra (pixel) della mediana locale del VWC iniziale (5x5 = 200 m a 40 m)
+START_MIN_PX      = 3               # (M2) vicini validi minimi nella finestra per usare la mediana locale
 DT_INCOHERENT     = -3              # frame: att2vol - bare2veg < DT_INCOHERENT -> transizione impossibile
 NAN_AS_UNKNOWN    = True            # (S4) frame NaN = stato sconosciuto nei rilevatori di transizione
+LOAD_IN_MEMORY    = True            # (M4) stack caricati in RAM dopo allineamento e smoothing: ogni file
+                                    # letto una sola volta (con False gli stack restano lazy/dask e
+                                    # vengono riletti a ogni calcolo; ApulianTav ~50 GB di picco)
+
+# --- FLAG SULLA ROUGHNESS (M1, solo segnalazione: R e VWC non vengono modificati) ---
+SSM_FLOOR         = 150             # minimo del prodotto SSM (150 = 0.015): SSM <= SSM_FLOOR in t-1/t-2 -> flag
+ROUGH_Z_THRESH    = 4.0             # R anomala se |z| robusto (log10, scena) > soglia -> flag
 
 ############################################
 # ---------------- LOGGING -----------------
@@ -116,6 +164,17 @@ def align_to(stack, ref, tol=pd.Timedelta("1D")):
     out = stack.reindex(time=ref.time, method="nearest", tolerance=tol)
     spatial = {d: ref[d] for d in ref.dims if d != "time"}
     return out.reindex(spatial, method="nearest")
+
+
+def to_memory(stack, name):
+    """(M4) Carica lo stack in RAM (se LOAD_IN_MEMORY) e ne riporta dimensione e tempo di lettura."""
+    if not LOAD_IN_MEMORY:
+        return stack
+    t0 = time.time()
+    stack = stack.load()
+    logger.info(f"In memoria: {name:<10} {stack.sizes.get('time', 1):>4} frame, "
+                f"{stack.nbytes / 1e9:6.2f} GB, {time.time() - t0:6.1f} s")
+    return stack
 
 
 def shift_map(m, offset):
@@ -138,6 +197,7 @@ for ANNO_INIZIO in ANNI:
         dir_rough = f'/hav/soil/work/data_SR//VWC/roughness{version}/{SITO}/mappe_per_VWC_{ANNO_INIZIO}_{SENS}_{ORBITA}{TRACK}'
         dir_rough_preveg = f'/hav/soil/work/data_SR//VWC/roughness{version}/{SITO}/bare_roughness_{ANNO_INIZIO}_{SENS}_{ORBITA}{TRACK}'
         dir_rough_f = f'/home/rossi/VWC/roughness{version}/{SITO}/mappe_per_VWC_{ANNO_INIZIO}_{SENS}_{ORBITA}{TRACK}'
+        dir_rough_preveg_f = f'/home/rossi/VWC/roughness{version}/{SITO}/bare_roughness_{ANNO_INIZIO}_{SENS}_{ORBITA}{TRACK}'
         dir_vwc   = f'/hav/soil/work/data_SR//VWC/output_VWC{version}/{SITO}'
         dir_vwc_f = f'/home/rossi/VWC/output_VWC{version}/{SITO}'
 
@@ -151,10 +211,23 @@ for ANNO_INIZIO in ANNI:
         logger.info(f"{RON}-> ORB : {ORBITA}, TRACK : {TRACK}")
 
         try:
-            for d in [dir_rough, dir_rough_f, dir_rough_preveg, dir_vwc, dir_vwc_f]:
+            # (H1) cartelle locali obbligatorie; quelle su /hav solo se la share è disponibile
+            # (in caso contrario le funzioni di salvataggio scrivono nelle cartelle locali)
+            for d in [dir_rough_f, dir_rough_preveg_f, dir_vwc_f]:
                 os.makedirs(d, exist_ok=True)
+            for d in [dir_rough, dir_rough_preveg, dir_vwc]:
+                try:
+                    os.makedirs(d, exist_ok=True)
+                except OSError as e:
+                    logger.warning(f"Cartella {d} non creabile ({e}): uso le cartelle locali")
 
-            file_handler = logging.FileHandler(os.path.join(dir_rough, run_log_name), mode="w")
+            # (H1) log di esecuzione su /hav, altrimenti in locale
+            for d in (dir_rough, dir_rough_f):
+                try:
+                    file_handler = logging.FileHandler(os.path.join(d, run_log_name), mode="w")
+                    break
+                except OSError:
+                    continue
             file_handler.setFormatter(logging.Formatter(LOG_FORMAT))
             logging.getLogger().addHandler(file_handler)
 
@@ -177,17 +250,17 @@ for ANNO_INIZIO in ANNI:
                         DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED, SENS)
                     df_alpha2 = get_alpha2_decorr_data(DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, SENS)
                     df_vh_masked = get_masking_data(
-                        DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, 2, SENS)
+                        DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED_VH_CLASS, SENS)
                     df_vhvv = get_VHVV_data(
-                        DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, 0, SENS)
+                        DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED_VHVV, SENS)
 
                     df_vv_prec, df_vh_prec, _, _, df_SSM_prec, _, _ = get_filtered_data(
                         DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED, SENS)
                     df_alpha2_prec = get_alpha2_decorr_data(DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, SENS)
                     df_vh_masked_prec = get_masking_data(
-                        DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, 2, SENS)
+                        DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED_VH_CLASS, SENS)
                     df_vhvv_prec = get_VHVV_data(
-                        DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, 0, SENS)
+                        DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED_VHVV, SENS)
 
                     df_vv_curr        = concat_and_dedup(df_vv_prec,        df_vv)
                     df_vh_curr        = concat_and_dedup(df_vh_prec,        df_vh)
@@ -221,10 +294,10 @@ for ANNO_INIZIO in ANNI:
                             ORBITA, TRACK, SENS)
                         df_vh_masked_new = get_masking_data(
                             DB_NAME, SITO, new_year_start, new_month_start, new_month_end,
-                            ORBITA, TRACK, 1, SENS)
+                            ORBITA, TRACK, MASKED_VH_CLASS, SENS)
                         df_vhvv_new = get_VHVV_data(
                             DB_NAME, SITO, new_year_start, new_month_start, new_month_end,
-                            ORBITA, TRACK, 0, SENS)
+                            ORBITA, TRACK, MASKED_VHVV, SENS)
                     else:
                         df_vv_a, df_vh_a, _, _, df_SSM_a, _, _ = get_filtered_data(
                             DB_NAME, SITO, new_year_start, new_month_start, 12,
@@ -234,10 +307,10 @@ for ANNO_INIZIO in ANNI:
                             ORBITA, TRACK, SENS)
                         df_vh_masked_a = get_masking_data(
                             DB_NAME, SITO, new_year_start, new_month_start, 12,
-                            ORBITA, TRACK, 1, SENS)
+                            ORBITA, TRACK, MASKED_VH_CLASS, SENS)
                         df_vhvv_a = get_VHVV_data(
                             DB_NAME, SITO, new_year_start, new_month_start, 12,
-                            ORBITA, TRACK, 0, SENS)
+                            ORBITA, TRACK, MASKED_VHVV, SENS)
 
                         df_vv_b, df_vh_b, _, _, df_SSM_b, _, _ = get_filtered_data(
                             DB_NAME, SITO, new_year_end, 1, new_month_end,
@@ -247,10 +320,10 @@ for ANNO_INIZIO in ANNI:
                             ORBITA, TRACK, SENS)
                         df_vh_masked_b = get_masking_data(
                             DB_NAME, SITO, new_year_end, 1, new_month_end,
-                            ORBITA, TRACK, 1, SENS)
+                            ORBITA, TRACK, MASKED_VH_CLASS, SENS)
                         df_vhvv_b = get_VHVV_data(
                             DB_NAME, SITO, new_year_end, 1, new_month_end,
-                            ORBITA, TRACK, 0, SENS)
+                            ORBITA, TRACK, MASKED_VHVV, SENS)
 
                         df_vv_new        = concat_and_dedup(df_vv_a,        df_vv_b)
                         df_vh_new        = concat_and_dedup(df_vh_a,        df_vh_b)
@@ -304,9 +377,17 @@ for ANNO_INIZIO in ANNI:
                 stack_vh_masked_curr = align_to(stack_vh_masked_curr, stack_vv_raw)
                 check_alignment(stack_vh_masked_curr, stack_vv_raw, "vh_m")
 
+                # (M4) lettura unica dei file: da qui in poi tutti i calcoli lavorano in RAM
+                stack_vv_raw         = to_memory(stack_vv_raw,         "VV")
+                stack_vh_curr        = to_memory(stack_vh_curr,        "VH")
+                stack_ssm_curr       = to_memory(stack_ssm_curr,       "SSM")
+                stack_alpha2_raw     = to_memory(stack_alpha2_raw,     "alpha2")
+                stack_vhvv_curr      = to_memory(stack_vhvv_curr,      "VHVV")
+                stack_vh_masked_curr = to_memory(stack_vh_masked_curr, "VH_m")
+
                 # (S3) Smoothing solo per il calcolo del VWC; la roughness usa i dati *_raw
-                stack_vv_curr     = smooth_time_linear(stack_vv_raw,     window=SMOOTH_WINDOW, center=True)
-                stack_alpha2_curr = smooth_time_linear(stack_alpha2_raw, window=SMOOTH_WINDOW, center=True)
+                stack_vv_curr     = to_memory(smooth_time_linear(stack_vv_raw,     window=SMOOTH_WINDOW, center=True), "VV smooth")
+                stack_alpha2_curr = to_memory(smooth_time_linear(stack_alpha2_raw, window=SMOOTH_WINDOW, center=True), "alpha2 sm")
 
                 logger.info(f"Stack: {len(stack_vv_curr.time)} frame, "
                             f"da {str(stack_vv_curr.time.values[0])[:10]} a {str(stack_vv_curr.time.values[-1])[:10]}")
@@ -319,11 +400,13 @@ for ANNO_INIZIO in ANNI:
                         stack_vv_raw, stack_vhvv_curr, stack_alpha2_raw, df_inc,
                         SENS, POL, soglia_bare=SOGLIA_BARE, nan_as_unknown=NAN_AS_UNKNOWN)
                     pre_veg_rough_stack = run_pre_vegetation_roughness_alpha2(stack_vv_raw, stack_alpha2_raw, bare2veg)
+                    no_prev_flag = None
                 else:
                     # (S8) mappe del ciclo precedente riportate sugli indici dello stack attuale tramite le date
                     template = stack_vv_raw.isel(time=0, drop=True)
                     prev_veg2bare = dates_to_index_map(prev_veg2bare_dates, stack_vv_raw.time, like=template)
                     prev_bare2veg = dates_to_index_map(prev_bare2veg_dates, stack_vv_raw.time, like=template)
+                    template = None   # (M4) è una vista sullo stack VV: non tenerlo in memoria
 
                     # (S9) ammessi anche i pixel senza ciclo precedente rilevato
                     bare2veg, roughness_map1, roughness_map2, roughness_map3 = run_dynamic_roughness_second_crop_alpha2(
@@ -334,8 +417,24 @@ for ANNO_INIZIO in ANNI:
                     pre_veg_rough_stack = run_pre_vegetation_roughness_second_crop_alpha2(
                         stack_vv_raw, stack_alpha2_raw, bare2veg, prev_veg2bare, allow_no_prev=True)
 
+                    # (H2) pixel del ciclo 2 senza ciclo 1 rilevato: lo stack del ciclo 2 contiene ancora
+                    # la prima stagione, quindi il bare2veg trovato può essere la prima coltura non
+                    # rilevata nel ciclo 1. Si mantengono, ma vengono segnalati per il post-processing.
+                    b2v_ok_c2  = np.isfinite(bare2veg.values) & (bare2veg.values != -9999)
+                    prev_ok    = np.isfinite(prev_bare2veg.values) & (prev_bare2veg.values != -9999)
+                    no_prev_flag = np.full(bare2veg.shape, -9999, dtype=np.int16)
+                    no_prev_flag[b2v_ok_c2 & prev_ok]  = 0
+                    no_prev_flag[b2v_ok_c2 & ~prev_ok] = 1
+                    n_no_prev = int(np.sum(no_prev_flag == 1))
+                    msg = (f"bare2veg {cycle_suffix}: {int(b2v_ok_c2.sum())} pixel, di cui {n_no_prev} "
+                           f"senza ciclo 1 rilevato (possibile prima coltura mancata nel ciclo 1)")
+                    if n_no_prev:
+                        first_no_prev = int(bare2veg.values[no_prev_flag == 1].min())
+                        msg += f"; il primo è al frame {first_no_prev} ({str(stack_vv_raw.time.values[first_no_prev])[:10]})"
+                    _report("WARN" if n_no_prev else "OK", msg)
+
                 save_stack_as_geotiffs(pre_veg_rough_stack, output_folder=f"{dir_rough_preveg}/output_roughness_{SENS}_{ORBITA}{TRACK}_{ANNO_INIZIO}_{cycle_suffix}",
-                    folder_fallback=f"{dir_rough_preveg}/output_roughness_{SENS}_{ORBITA}{TRACK}_{ANNO_INIZIO}_{cycle_suffix}",
+                    folder_fallback=f"{dir_rough_preveg_f}/output_roughness_{SENS}_{ORBITA}{TRACK}_{ANNO_INIZIO}_{cycle_suffix}",
                     param="roughness_preveg")
 
                 n_valid = np.sum(np.isfinite(bare2veg.values) & (bare2veg.values != -9999))
@@ -348,12 +447,18 @@ for ANNO_INIZIO in ANNI:
                 # concluse almeno 12 giorni prima che il SAR rilevi la vegetazione
                 mean_roughness_2d = (roughness_map1 + roughness_map2) / 2
 
-                # (S6) flag sulla roughness: R non valide/anomale e alpha2 basso alle date di calibrazione
+                # (M1) flag sulla roughness, solo segnalazione (il VWC è calcolato comunque):
+                # 0 ok, 1 R anomala, 2 SSM al minimo in t-1/t-2, 3 entrambe, 4 R non calcolabile,
+                # -9999 senza bare2veg
                 b2v_valid = np.isfinite(bare2veg.values) & (bare2veg.values != -9999)
-                alpha2_t1 = values_at_index(stack_alpha2_raw, bare2veg, offset=0)    # t-1
-                alpha2_t2 = values_at_index(stack_alpha2_raw, bare2veg, offset=-1)   # t-2
-                rough_flags = check_roughness(roughness_map1, roughness_map2, alpha2_t1, alpha2_t2,
-                                              b2v_valid, name=f"roughness {cycle_suffix}")
+                ssm_t1 = values_at_index(stack_ssm_curr, bare2veg, offset=0)    # t-1
+                ssm_t2 = values_at_index(stack_ssm_curr, bare2veg, offset=-1)   # t-2
+                rough_flags, rough_summary = flag_roughness(
+                    roughness_map1, roughness_map2, ssm_t1, ssm_t2, b2v_valid,
+                    ssm_floor=SSM_FLOOR, z_thresh=ROUGH_Z_THRESH)
+                n_flagged = rough_summary["calibrati"] - rough_summary["ok"]
+                _report("WARN" if n_flagged else "OK",
+                        f"roughness {cycle_suffix}: " + ", ".join(f"{k}={v}" for k, v in rough_summary.items()))
 
                 # =============================================================
                 # STEP 3: TAGLIO STACK + SALVATAGGIO DATE
@@ -381,23 +486,37 @@ for ANNO_INIZIO in ANNI:
                 stack_vhvv_curr      = stack_vhvv_curr.sel(      time=stack_vhvv_curr.time      >= t_cut_date)
                 stack_vh_masked_curr = stack_vh_masked_curr.sel( time=stack_vh_masked_curr.time >= t_cut_date)
 
+                # (M4) gli stack non smoothati servono solo fino allo STEP 2 (roughness e flag)
+                del stack_vv_raw, stack_alpha2_raw
+                gc.collect()
+
                 # Shift degli indici di bare2veg sul nuovo stack tagliato
                 bare2veg = shift_map(bare2veg, t_min_next)
 
                 logger.info(f"Stack tagliato: {len(stack_vv_curr.time)} frame rimanenti")
                 times_cut = stack_vv_curr.time
 
-                # Salvataggio date del ciclo corrente
-                date_run_path = os.path.join(dir_rough, f"date_run_{SITO}_{ANNO_INIZIO}_{ORBITA}{TRACK}_{cycle_suffix}.txt")
-                with open(date_run_path, 'w') as f_date:
-                    f_date.write(f"Date Sentinel - {SITO} {ANNO_INIZIO} {ORBITA}{TRACK} - {cycle_suffix}\n")
-                    f_date.write(f"Stack: {str(stack_vv_curr.time.values[0])[:10]} -> {str(stack_vv_curr.time.values[-1])[:10]}\n")
-                    f_date.write(f"{'='*40}\n")
-                    f_date.write(f"{'Indice':>8} {'Data':>12}\n")
-                    f_date.write(f"{'-'*22}\n")
-                    for idx, t in enumerate(stack_vv_curr.time.values):
-                        f_date.write(f"{idx:>8} {str(t)[:10]:>12}\n")
-                logger.info(f"Date salvate in: {date_run_path}")
+                # Salvataggio date del ciclo corrente (H1: su /hav, altrimenti in locale)
+                date_lines = [f"Date Sentinel - {SITO} {ANNO_INIZIO} {ORBITA}{TRACK} - {cycle_suffix}",
+                              f"Stack: {str(stack_vv_curr.time.values[0])[:10]} -> {str(stack_vv_curr.time.values[-1])[:10]}",
+                              f"{'='*40}",
+                              f"{'Indice':>8} {'Data':>12}",
+                              f"{'-'*22}"]
+                date_lines += [f"{idx:>8} {str(t)[:10]:>12}" for idx, t in enumerate(stack_vv_curr.time.values)]
+                date_run_name = f"date_run_{SITO}_{ANNO_INIZIO}_{ORBITA}{TRACK}_{cycle_suffix}.txt"
+                for d in (dir_rough, dir_rough_f):
+                    date_run_path = os.path.join(d, date_run_name)
+                    try:
+                        with open(date_run_path, 'w') as f_date:
+                            f_date.write("\n".join(date_lines) + "\n")
+                        break
+                    except OSError as e:
+                        logger.warning(f"Date non salvate in {d} ({e})")
+                else:
+                    date_run_path = None
+                    logger.error(f"File delle date {date_run_name} non salvato")
+                if date_run_path:
+                    logger.info(f"Date salvate in: {date_run_path}")
 
                 # =============================================================
                 # STEP 4: ATT -> VOL
@@ -422,23 +541,29 @@ for ANNO_INIZIO in ANNI:
                 def out_path(nome):
                     return os.path.join(dir_rough, f"{nome}_{SITO}_{str(M_FINE)}_{cycle_suffix}.tif")
 
+                def save_map(m, path):
+                    # (H3) nodata unico: -9999 dichiarato, i NaN dei float scritti come -9999
+                    save_raster(m, path_riferimento, path, local_fallback_dir=dir_rough_f, fill_nan=True)
+
                 def save_doy(m, nome):
                     # (S8) DOY relativo al 1 gennaio di ANNO_INIZIO (<=0 anno precedente, >365 anno successivo)
-                    save_raster(index_map_to_doy(m, times_cut, ANNO_INIZIO), path_riferimento,
-                                out_path(f"mappa_{nome}_DOY"), local_fallback_dir=dir_rough_f)
+                    save_map(index_map_to_doy(m, times_cut, ANNO_INIZIO), out_path(f"mappa_{nome}_DOY"))
 
-                save_raster(bare2veg,         path_riferimento, out_path("mappa_bare2veg"),          local_fallback_dir=dir_rough_f)
-                save_raster(roughness_map1,   path_riferimento, out_path("mappa_roughness_t1"),      local_fallback_dir=dir_rough_f)
-                save_raster(roughness_map2,   path_riferimento, out_path("mappa_roughness_t2"),      local_fallback_dir=dir_rough_f)
-                save_raster(roughness_map3,   path_riferimento, out_path("mappa_roughness_t3"),      local_fallback_dir=dir_rough_f)
-                save_raster(mean_roughness_2d,path_riferimento, out_path("mappa_mean_roughness_2d"), local_fallback_dir=dir_rough_f)
-                save_raster(xr.DataArray(rough_flags, coords=roughness_map1.coords, dims=roughness_map1.dims),
-                            path_riferimento, out_path("mappa_roughness_flags"), local_fallback_dir=dir_rough_f)
-                save_raster(veg2bare,         path_riferimento, out_path("mappa_veg2bare"),          local_fallback_dir=dir_rough_f)
-                save_raster(att2vol,          path_riferimento, out_path("mappa_att2vol"),           local_fallback_dir=dir_rough_f)
+                save_map(bare2veg, out_path("mappa_bare2veg"))
+                save_map(roughness_map1, out_path("mappa_roughness_t1"))
+                save_map(roughness_map2, out_path("mappa_roughness_t2"))
+                save_map(roughness_map3, out_path("mappa_roughness_t3"))
+                save_map(mean_roughness_2d, out_path("mappa_mean_roughness_2d"))
+                # (M1) etichette: 0 ok, 1 anomala, 2 SSM al minimo, 3 entrambe, 4 non calcolabile, -9999 senza bare2veg
+                save_map(xr.DataArray(rough_flags, coords=roughness_map1.coords, dims=roughness_map1.dims), out_path("mappa_roughness_flags"))
+                save_map(veg2bare, out_path("mappa_veg2bare"))
+                save_map(att2vol, out_path("mappa_att2vol"))
                 save_doy(bare2veg, "bare2veg")
                 save_doy(veg2bare, "veg2bare")
                 save_doy(att2vol,  "att2vol")
+                if no_prev_flag is not None:   # (H2) solo ciclo 2
+                    save_map(xr.DataArray(no_prev_flag, coords=bare2veg.coords, dims=bare2veg.dims),
+                             out_path("mappa_bare2veg_no_prev_cycle"))
 
                 # =============================================================
                 # STEP 6: FILTRO INCOERENTI + VOL -> ATT
@@ -456,32 +581,28 @@ for ANNO_INIZIO in ANNI:
                 att2vol_filtered = att2vol.copy()
                 att2vol_filtered.values[incoherent_impossible_s] = -9999
 
-                save_raster(att2vol_filtered, path_riferimento, out_path("mappa_att2vol_filtered"), local_fallback_dir=dir_rough_f)
+                save_map(att2vol_filtered, out_path("mappa_att2vol_filtered"))
                 save_doy(att2vol_filtered, "att2vol_filtered")
 
                 # Delta t e classificazione
                 delta_t_map_s = np.full_like(att2vol.values, np.nan, dtype=np.float32)
                 delta_t_map_s[temporally_coherent_s]   = delta_t_all_s[temporally_coherent_s]
                 delta_t_map_s[temporally_incoherent_s] = delta_t_all_s[temporally_incoherent_s]
-                save_raster(
-                    xr.DataArray(delta_t_map_s, coords=att2vol.coords, dims=att2vol.dims),
-                    path_riferimento, out_path("mappa_delta_t"), local_fallback_dir=dir_rough_f)
+                save_map(xr.DataArray(delta_t_map_s, coords=att2vol.coords, dims=att2vol.dims), out_path("mappa_delta_t"))
 
                 classification_s = np.zeros_like(att2vol.values, dtype=np.int16)
                 classification_s[temporally_coherent_s]   = 1
                 classification_s[incoherent_impossible_s] = 2
                 classification_s[incoherent_plausible_s]  = 3
                 classification_s[only_att2vol_s]          = 4
-                save_raster(
-                    xr.DataArray(classification_s, coords=att2vol.coords, dims=att2vol.dims),
-                    path_riferimento, out_path("mappa_classificazione"), local_fallback_dir=dir_rough_f)
+                save_map(xr.DataArray(classification_s, coords=att2vol.coords, dims=att2vol.dims), out_path("mappa_classificazione"))
 
                 # (S10) stessa finestra minima di volume usata anche nel merge (STEP 7)
                 vol2att = run_dynamic_volume_atten(
                     stack_vh_masked_curr, calib_att2vol_map=att2vol_filtered,
                     min_frames_before=2, min_frames_after=2, min_volume_window=MIN_VOLUME_WINDOW,
                     nan_as_unknown=NAN_AS_UNKNOWN)
-                save_raster(vol2att, path_riferimento, out_path("mappa_vol2att"), local_fallback_dir=dir_rough_f)
+                save_map(vol2att, out_path("mappa_vol2att"))
                 save_doy(vol2att, "vol2att")
 
                 check_transition_map(bare2veg, "bare2veg", len(times_cut))
@@ -494,6 +615,11 @@ for ANNO_INIZIO in ANNI:
                 # =============================================================
                 for bpp in bpp_list:
                     bpp_vol = bpp * BPP_VOL_RATIO
+                    # (H4) scelta voluta: bpp_map è costante nel tempo. Nei pixel con fase di volume
+                    # (att2vol valido) si usa bpp_vol = bpp * BPP_VOL_RATIO per TUTTI i frame, anche
+                    # nella fase di suolo attenuato prima di att2vol; quindi anche il VWC di suolo
+                    # attenuato e il VWC iniziale a att2vol sono calcolati con bpp_vol. Altrove bpp.
+                    # Con BPP_VOL_RATIO = 1 la mappa è uniforme (bpp ovunque).
                     bpp_map = build_bpp_map(att2vol_filtered, bpp, bpp_vol)
 
                     vwc_stack_soil_att = run_dynamic_VWC_soil_att_alpha2(
@@ -506,29 +632,27 @@ for ANNO_INIZIO in ANNI:
                         stack_vh_masked_curr, vwc_stack_soil_att,
                         att2vol_filtered, att2vol_2, att2vol_3)
 
-                    # (S6) VWC iniziale: fallback = mediana sui pixel con fase di volume e valore fisico
-                    vals_start_VWC = vwc_start_t1.values
+                    # (M2) VWC iniziale: proprio -> mediana locale -> mediana di scena (pixel con att->vol) -> NaN
                     mask_calib = np.isfinite(att2vol_filtered.values) & (att2vol_filtered.values != -9999)
-                    mask_valid = mask_calib & np.isfinite(vals_start_VWC) & (vals_start_VWC >= VWC_START_MIN)
-                    if np.sum(mask_valid) > 0:
-                        fallback_value = float(np.median(vals_start_VWC[mask_valid]))
-                    else:
-                        fallback_value = 1.0
-                        logger.warning(f"bpp={bpp}: nessun VWC iniziale fisico, fallback fisso = 1.0")
-                    n_fallback = int(np.sum(mask_calib & ~mask_valid))
-                    _report("INFO", f"VWC start bpp={bpp} {cycle_suffix}: {int(mask_valid.sum())} pixel con valore fisico "
-                                    f"(>= {VWC_START_MIN}), {n_fallback} pixel con fallback = {fallback_value:.3f}")
-
-                    vwc_init = np.full_like(vals_start_VWC, np.nan, dtype=np.float32)
-                    vwc_init[mask_valid]               = vals_start_VWC[mask_valid]
-                    vwc_init[mask_calib & ~mask_valid] = fallback_value
+                    vwc_init, start_src, start_summary = fill_vwc_start(
+                        vwc_start_t1.values, mask_calib, min_val=VWC_START_MIN,
+                        window=START_WINDOW, min_px=START_MIN_PX)
+                    n_none = start_summary["nessuno (NaN)"]
+                    _report("WARN" if n_none else "INFO",
+                            f"VWC start bpp={bpp} {cycle_suffix}: {start_summary['att2vol']} pixel con att2vol -> " +
+                            ", ".join(f"{k} {start_summary[k]}" for k in
+                                      ["proprio", "mediana locale", "mediana scena", "nessuno (NaN)"]) +
+                            f" (mediana scena = {start_summary['mediana_scena']:.3f})")
                     vwc_start_combined = xr.DataArray(
                         vwc_init, coords=vwc_start_t1.coords, dims=vwc_start_t1.dims, name="VWC_start")
+                    vwc_start_source = xr.DataArray(
+                        start_src, coords=vwc_start_t1.coords, dims=vwc_start_t1.dims, name="VWC_start_source")
 
-                    # (S2) b del modello di volume = bpp/3 (prima 0.8 fisso)
+                    # b del modello di volume: B_VOLUME (0.8 come V10, validato con dati in situ); se None bpp_vol
+                    b_volume = B_VOLUME if B_VOLUME is not None else bpp_vol
                     vwc_stack_volume = run_dynamic_VWC_volume_smoothing_Taylor(stack_vv_curr, stack_vh_curr,
                         df_inc, att2vol_filtered, vwc_start_combined,
-                        bpp_vol, 'VH', smooth_window=SMOOTH_WINDOW)
+                        b_volume, 'VH', smooth_window=SMOOTH_WINDOW)
 
                     time_idx = xr.DataArray(
                         np.arange(len(vwc_stack_soil_att_masked.time)),
@@ -567,11 +691,10 @@ for ANNO_INIZIO in ANNI:
                         param="VWC_joinsen")
 
                     # Salvataggio mappe VWC dipendenti da bpp
-                    save_raster(vwc_start_t1,       path_riferimento, os.path.join(dir_rough, f"mappa_start_VWC_t1_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"),       local_fallback_dir=dir_rough_f)
-                    save_raster(vwc_start_combined, path_riferimento, os.path.join(dir_rough, f"mappa_VWC_start_combined_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"), local_fallback_dir=dir_rough_f)
-                    save_raster(xr.DataArray(vwc_invalid_count, coords=bare2veg.coords, dims=bare2veg.dims),
-                                path_riferimento, os.path.join(dir_rough, f"mappa_VWC_invalid_count_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"),
-                                local_fallback_dir=dir_rough_f)
+                    save_map(vwc_start_t1, os.path.join(dir_rough, f"mappa_start_VWC_t1_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
+                    save_map(vwc_start_combined, os.path.join(dir_rough, f"mappa_VWC_start_combined_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
+                    save_map(vwc_start_source, os.path.join(dir_rough, f"mappa_VWC_start_source_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
+                    save_map(xr.DataArray(vwc_invalid_count, coords=bare2veg.coords, dims=bare2veg.dims), os.path.join(dir_rough, f"mappa_VWC_invalid_count_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
 
                 # =============================================================
                 # STEP 8: PREPARA IL CICLO SUCCESSIVO (via date, S8)

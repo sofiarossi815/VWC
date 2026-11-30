@@ -416,7 +416,6 @@ def get_VHVV_data(DB_NAME, site, year, month_start, month_end, orbit, track, mas
     for df in [df_vhvv]:
         if not df.empty:
             df['date'] = pd.to_datetime(df['date'], format='%Y%m%d')
-    print(df_vhvv['masked'])
 
     return df_vhvv
 
