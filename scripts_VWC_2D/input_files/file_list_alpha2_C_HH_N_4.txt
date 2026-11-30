@@ -1,0 +1,8 @@
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_globalmin.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060419.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060503.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060524.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060607.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060613.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060621.dat
+/home/rossi/mnt/ocean/SMOSAR_v2/SMOSAR_v2_3_AGRISAR06/Maps_Fields/DEMMIN_C_Band/alpha2hh_Band_C_20060705.dat

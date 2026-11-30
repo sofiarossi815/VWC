@@ -1,0 +1,12 @@
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060712.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060705.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060419.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060613.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060802.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060503.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060511.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060726.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060621.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060607.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060524.tif
+/home/rossi/VWC/AGRISAR/run_N_12/VWC_outputs_start_C_L/VWC_maps_10m_C_L_HH_20060516.tif

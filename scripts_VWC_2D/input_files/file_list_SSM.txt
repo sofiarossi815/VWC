@@ -1,0 +1,9 @@
+/home/rossi/VWC/AGRISAR/ground/rape_140_.xlsx
+/home/rossi/VWC/AGRISAR/ground/beet_102_.xlsx
+/home/rossi/VWC/AGRISAR/ground/wheat_230_.xlsx
+/home/rossi/VWC/AGRISAR/ground/wheat_250_.xlsx
+/home/rossi/VWC/AGRISAR/ground/maize_222_.xlsx
+/home/rossi/VWC/AGRISAR/ground/beet_460_.xlsx
+/home/rossi/VWC/AGRISAR/ground/barley_440_.xlsx
+/home/rossi/VWC/AGRISAR/ground/rape_101_.xlsx
+/home/rossi/VWC/AGRISAR/ground/barley_450_.xlsx

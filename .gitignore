@@ -1,0 +1,40 @@
+# /home/rossi/VWC mixes code and ~80 GB of data/outputs.
+# Whitelist approach: ignore everything at the top level, then re-include only the code.
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/py_VWC/
+!/scripts/
+!/scripts_VWC_2D/
+!/*_palette.json
+
+# Backup of the old git history (pre 30/11/2026)
+/.git_old/
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.ipynb_checkpoints/
+
+# Editors / OS
+*.swp
+*~
+.Rhistory
+.vscode/
+.idea/
+.DS_Store
+
+# Outputs and logs inside the code folders
+*.log
+log.txt
+*.png
+*.tif
+*.tiff
+*.nc
+*.npy
+
+# Manual backups (git keeps the history now)
+py_VWC/utils_bk_*/

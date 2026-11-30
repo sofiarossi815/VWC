@@ -1,0 +1,19 @@
+def run_dynamic_roughness(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, soglia_bare=0.5):
+def run_dynamic_roughness_second_crop(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, soglia_bare=0.5, calib_t_harvest = None):
+def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5):
+def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5, calib_t_harvest = None):
+def run_dynamic_roughness_post_harvest_V2(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, calib_start_map = None, soglia_bare=0.5):
+def run_dynamic_roughness_post_harvest(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, soglia_bare=0.5): -> x
+def run_dynamic_masking_after_senescence(stack_vv, stack_vwc, calib_t_senesc_map):
+def run_dynamic_masking_test_bpp(stack_vv, stack2mask, bare2veg_map, att2vol_map): -> ?
+def run_dynamic_atten_volume_V3(stack_vh_masked, stack_vwc): -> x
+def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, min_frames_after=3):
+def run_dynamic_att2vol(stack_vh_masked, min_frames_before=3, min_frames_after=3): -> X
+def get_vwc_att2vol(stack_vh_masked, stack_vwc, calib_t_map, calib_t2_map, calib_t3_map):
+def run_dynamic_volume_atten(stack_vh_masked, calib_att2vol_map, min_frames_before=2, min_frames_after=2, min_volume_window=3):
+def run_dynamic_atten_volume_V2(stack_vh_masked, stack_vwc):
+def run_dynamic_atten_volume(stack_vh_masked, stack_vwc):
+def run_dynamic_masking(stack_vwc, stack_vh_masked):
+def run_dynamic_masking_atten(stack_vwc, stack_vh_masked):
+def run_pre_vegetation_roughness(stack_vv, stack_vh, stack_ssm, df_text, df_inc, sens, pol, calib_t_map):
+def run_roughness_change(rough_stack):

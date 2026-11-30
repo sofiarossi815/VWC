@@ -1,0 +1,11 @@
+/home/rossi/VWC/AGRISAR/remsens/rape/rape_L_110_41.3_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/rape/rape_L_140_30.8_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/rape/rape_L_101_47.3_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/maize/maize_L_222_31.6_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/barley/barley_L_450_41_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/barley/barley_L_440_35.2_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/wheat/wheat_L_221_33_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/wheat/wheat_L_230_40_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/wheat/wheat_L_250_50_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/beet/beet_L_460_49.4_.xlsx
+/home/rossi/VWC/AGRISAR/remsens/beet/beet_L_102_52_.xlsx
