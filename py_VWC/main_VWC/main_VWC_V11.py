@@ -2,10 +2,11 @@
 main_VWC_V11.py  (derivato da main_VWC_V10.py, revisione del 27/11/2026)
 
 Modifiche rispetto a V10 (riferimenti al documento Review_main_VWC_V10.docx):
-- S2  volume: b = bpp_vol = bpp * BPP_VOL_RATIO al posto di 0.8 fisso
+- S2  volume: b = bpp_vol = bpp * BPP_VOL_RATIO al posto di 0.8 fisso (superato il 30/11: di nuovo
+      B_VOLUME = 0.8 fisso, vedi "Parametri b come V10")
 - S3  roughness (bare2veg, R1/R2/R3, roughness pre-vegetazione) calcolata su sigma0 e alpha2 NON smoothati;
       lo smoothing (3 frame) resta per il calcolo del VWC. alpha2 ora è allineato a VV prima dello smoothing.
-- S5  output VWC: 0 dove non c'è vegetazione (t <= bare2veg, t > veg2bare), NaN dove non valutato (niente fillna(0))
+- S5  output VWC: 0 dove non c'è vegetazione (t <= bare2veg, t >= veg2bare), NaN dove non valutato (niente fillna(0))
 - S6  flag e conteggi su roughness non plausibili / alpha2 basso e su VWC non validi; fallback del VWC
       iniziale = mediana sui pixel con fase di volume e valori fisici (>= 0.3), con log del valore usato
 - S8  mappe di transizione salvate anche in DOY; passaggio tra cicli tramite date (non indici)
@@ -46,14 +47,129 @@ Revisione del 30/11/2026 (report di revisione di V11):
 - Query VH di classe (get_masking_data): nell'estensione dei cicli il flag era masked = 1, ma nel DB
       le mappe *.vh.GTC.ScattClass.img hanno masked = 2 (masked = 1 non esiste per vh): la query
       tornava vuota, lo stack VH_m restava NaN nei mesi aggiunti e run_dynamic_masking annullava
-      il VWC di suolo attenuato in quei frame. Ora un solo flag MASKED_VH_CLASS = 2 (e MASKED_VHVV = 0)
+      il VWC di suolo attenuato in quei frame. Ora un solo flag MASKED_VH_CLASS = 2
+
+Revisione del 01/12/2026:
+- VHVV calcolato nello script come VH/VV (lineare) dagli stack VV e VH non mascherati, non smoothati
+      e già allineati (VV <= 0 -> NaN); non si leggono più i file clipped_VHVV dal DB. Motivo: i file
+      VHVV mancano in alcune date per Cologne (~31 per traccia) e non esistono per JDS. Dove esistono
+      il rapporto ricalcolato è identico (diff. relativa < 1e-7, stessi NaN).
+      NB: i buchi di ApulianTav (es. D124 2022-03-18) NON sono un difetto dei file VHVV: in quelle date
+      l'acquisizione non copre la scena e VV/VH valgono 0 (nodata dichiarato NaN), quindi VHVV è NaN
+      anche ricalcolato. Con NAN_AS_UNKNOWN = True questi frame bloccano bare2veg (frumento SARAGRI
+      2022: bare2veg spostato ad agosto, VWC = 0 da marzo a giugno).
+- S4 eliminato: rimossa la logica a tre stati (frame NaN "sconosciuto") da tutti i rilevatori
+      (bare2veg, att2vol, veg2bare, vol2att) in utils_phentracking, insieme a NAN_AS_UNKNOWN. Si torna
+      alla logica di V10/V11: NaN in VH/VV = vegetato, NaN nella maschera VH = non volume. Le date senza
+      copertura (VV/VH = 0 -> NaN) non bloccano più le transizioni (es. ISAFORM A146 2021-06-28,
+      SARAGRI D124 2022-03-18).
+- Output salvati come _V14.
+- veg2bare: il frame di veg2bare (primo frame di suolo nudo dopo la raccolta) ora è mascherato
+      (t >= veg2bare -> 0) in run_dynamic_masking_after_senescence e apply_vegetation_period_mask;
+      prima (t > veg2bare) riceveva un VWC di suolo attenuato su suolo nudo (es. ISAFORM A146 2021-10-02:
+      VWC 5.8-6.2 con b = bpp/3). NB: gli output _V14 del 2021 e 2022 sono stati prodotti PRIMA di
+      questa correzione.
+
+Revisione _V15 (01/12/2026), rispetto ai run _V14:
+- ripristinato lo smoothing S3 su VV e alpha2 per il calcolo del VWC (roughness e transizioni su dati
+      non smoothati)
+- veg2bare mascherato (t >= veg2bare, vedi sopra)
+- roughness usata nel VWC (select_roughness): media di R(t-1) e R(t-2) se entrambe valide, altrimenti
+      quella disponibile, altrimenti R(t-3); sempre valori del pixel stesso. Prima servivano entrambe:
+      con le date SSM/alpha2 mancanti (es. D124 2022-02-10, SSM assente su tutta la scena) R mancava
+      nel 65% dei pixel con bare2veg (D124 2022) e il VWC di suolo attenuato non era valutato (campi
+      SARAGRI). Nuova mappa mappa_roughness_source (0 media t-1,t-2, 1 solo t-1, 2 solo t-2, 3 t-3,
+      4 nessuna, -9999 senza bare2veg); mappa_roughness_flags calcolata sulla R usata e sull SSM delle
+      date usate. (V17: aggiunta la fonte 5 = frame nudo precedente, vedi sotto.)
+- Output salvati come _V15.
+
+Revisione _V16 (01/12/2026), rispetto ai run _V15:
+- att2vol con ripiego (run_dynamic_att2vol_V2, ATT2VOL_FALLBACK_NONVOL = 2): la regola standard resta
+      3 frame non volume seguiti da 3 frame volume dopo bare2veg; SOLO nei pixel dove non trova nulla si
+      ripete la ricerca chiedendo almeno 2 dei 3 frame precedenti non volume. Motivo: un singolo frame
+      isolato classificato come volume poco prima dell'inizio vero faceva perdere la transizione per tutta
+      la stagione (campo ICOS, Cologne A88 2017: att2vol nel 40% del campo; con il ripiego 84%).
+      Valutazione (cicli 1 di Cologne 2017 A88/D37/D139, ApulianTav D124 2022 e A146 2021): nessun
+      att2vol della regola standard modificato; +40-76% di pixel con att2vol, soprattutto maggio-agosto e
+      su seminativi (ESA CCI). Aumentano anche gli att2vol invernali (dic-feb, già presenti con la regola
+      standard; non spiegati da prati/grassland secondo CCI): da verificare.
+      Nuova mappa mappa_att2vol_source (0 standard, 1 ripiego, -9999 nessun att2vol).
+- run_dynamic_masking: nel suolo attenuato si mascherano solo i frame con classe VH = 2 (volume); la
+      classe mancante (NaN: data senza copertura, nodata della mappa) conta come non volume e il valore
+      resta, interpolato dallo smoothing di VV e alpha2. Prima (classe < 2) NaN annullava l intero frame:
+      es. ApulianTav A146 2022-04-12 (senza copertura sui campi SARAGRI) -> VWC NaN nel ciclo 1 e 0 nel
+      merged, contro un in situ di 1.1-2.1 kg/m2.
+- BPP_VOL_RATIO = 1/6 nel run V16 (prima 1/3; in V17 1/5, vedi sotto), B_VOLUME = 0.8 invariato. Motivo: pomodoro ISAFORM 2021 (A146, D124),
+      fase di volume in V15 al 76-83% di V11 e circa la metà dell in situ (Plant_VWC 3.2 kg/m2 a metà luglio
+      e fine agosto, V15 1.5-1.6). La fase di volume scala quasi in proporzione al VWC iniziale ad att2vol,
+      che è il VWC di suolo attenuato con b = bpp * BPP_VOL_RATIO (proporzionale a 1/BPP_VOL_RATIO);
+      B_VOLUME conta poco (0.4 -> 1.2: +/-8%). Simulazione sul campo STR (A146): VWC iniziale x2 con
+      B_VOLUME 0.8 -> 3.6 kg/m2 il 16/07 (0.6 -> 3.3). Effetti attesi: raddoppia anche il VWC di suolo
+      attenuato prima di att2vol in tutti i pixel con att2vol (es. campo 2 SARAGRI) e il VWC iniziale su
+      tutta la scena; invariati i pixel senza att2vol (b = bpp). Calibrazione su pochi pixel (5) di un
+      campo e un anno: da verificare su SARAGRI e ICOS. La forma della curva (raddoppio nei primi 2-3
+      frame dopo att2vol, poi piatta) non cambia con questi parametri.
+- VWC non derivato dove il VV non è misurato: nei frame/pixel con VV mancante (date senza copertura,
+      VV <= 0 -> NaN) il VWC in uscita è NaN nel periodo vegetativo (fuori resta 0, suolo nudo).
+      Lo smoothing di VV/alpha2/VH e la ricorsione del volume continuano a usare i frame vicini, quindi
+      lo stato del volume attraversa il buco; viene tolto solo il valore salvato in quella data.
+      Sostituisce la scelta precedente (valore interpolato dallo smoothing nelle date senza copertura).
+      Poi (interpolate_vwc_gaps): in questi frame, se il frame precedente e il successivo hanno un VWC
+      valido, il VWC è la loro media (vicini originali, nessuna catena); altrimenti resta NaN. Gli altri
+      NaN (es. roughness non calcolabile) non vengono toccati. Mappa mappa_VWC_n_interpolati (numero di
+      frame interpolati per pixel) e date interpolate nel log dei controlli.
+      Origine dei frame senza VV (verifica sul DB del 01/12/2026, 4743 date con VV e SSM): quando
+      un acquisizione è divisa in due slice, la catena GTC (processing_sites_v3_0) a volte elabora
+      solo una slice, mentre SSM, alpha2 e mappa di classe VH (catena SMOSAR) vengono dall altra:
+      l SSM copre l area e il VV no (es. A146 2022-04-12: VV da T164905, 0% dei campi SARAGRI; SSM
+      e alpha2 da T164930, 99%; D124 2022-03-18: VV T050408, SSM T050343). Date con >10% dell area
+      SSM senza VV: ApulianTav A146 53/556, A44 54/548, D124 37/538; Cologne A15 32/477, A88 16/532,
+      D139 44/540, D37 38/523 (3-10% delle date, in circa l 85% dei casi slice VV diversa dalla
+      slice SSM). La slice mancante non è recuperabile a monte al momento (GTC SMOSAR non
+      accessibile): da qui la scelta di interpolare il VWC.
+- Output salvati come _V16.
+
+Revisione _V17 (01/12/2026): modifiche successive al run _V16 (avviato il 01/12/2026: 2021 alle 14:33, 2022 alle 15:09; NON incluse nei suoi output).
+- VWC NaN nei frame senza VV misurato e interpolazione (interpolate_vwc_gaps, mappa
+      mappa_VWC_n_interpolati): descritte sopra. Nel run V16 queste date hanno ancora il valore dello
+      smoothing (es. D124 2022-03-18, A146 2022-04-12).
+- BPP_VOL_RATIO = 1/5 (run V16: 1/6). Compromesso tra 1/3 (pomodoro ISAFORM a circa metà dell in situ)
+      e 1/6 (simulazione: 3.6 kg/m2 sul campo STR, sopra l in situ di 3.2); VWC iniziale e suolo
+      attenuato nei pixel con att2vol circa x1.67 rispetto a 1/3.
+- Ricerca estesa della roughness (extend_roughness, ROUGH_EXT_WINDOW_DAYS = 90): se R(t-1), R(t-2) e
+      R(t-3) mancano tutte, si usa la R del frame più recente prima di t-3 con VV e alpha2 validi, nudo
+      (VH/VV < SOGLIA_BARE) ed entro 90 giorni dal bare2veg (ciclo 2: non prima del veg2bare del ciclo
+      precedente). Valori non smoothati del pixel; fonte 5 in mappa_roughness_source, giorni in
+      mappa_roughness_giorni_estesa. Caso: SARAGRI campo 3 D124 2022 (R su 6 pixel su 30 per il buco
+      SSM del 2022-01-17, 01-29, 02-10). Simulazione D124 2022 ciclo 1: pixel con R dal 64.4% al 75.6%
+      dei pixel con bare2veg; R dalla 4a acquisizione prima nel 78% dei casi, mediana 54 giorni prima
+      (quasi sempre il 2021-12-18); campo 3 dal 20% al 100% dei pixel, VWC 2.0-2.5 in aprile-maggio
+      contro 2.1-2.7 in situ. Rispetto a R(t-1) la R presa più indietro non ha bias (rapporto mediano
+      1.02) ma è dispersa per pixel (p10-p90 0.71-1.56).
+- Merge dei cicli (merge_VWC_from_cycles.py): se il ciclo che ha la coltura nel pixel è NaN, il
+      merged resta NaN anche se l altro ciclo vale 0 (prima 0 = suolo nudo). Prova sui dati V16 D124
+      2022 (SARAGRI, 27 coppie con l in situ): r 0.41 -> 0.68, RMSE 1.21 -> 0.81, bias -0.87 -> -0.45;
+      campo 3: media 0.2-0.36 -> 1.0-1.8 (pixel calcolati, 6 su 30).
+- Output salvati come _V17.
+- Smoothing: per i run _V14 VV e alpha2 non erano smoothati in nessun passaggio; poi ripristinato S3
+      (media mobile a 3 frame, SMOOTH_WINDOW, su VV e alpha2 per suolo attenuato, VWC iniziale e veg2bare;
+      roughness e bare2veg su dati non smoothati). Media mobile a 3 frame sul VH
+      nel modello di volume (SMOOTH_WINDOW_VH). run_dynamic_VWC_volume_smoothing_Taylor ora liscia solo
+      la polarizzazione usata (con 'VH' il VV era lisciato ma non usato nei valori: nessun effetto).
+      [Superato in V16: il valore in uscita nelle date senza VV è NaN, vedi voce V16.]
+      Scelta voluta: nelle date senza copertura (VH NaN) la media mobile (min_periods=1) usa i frame
+      vicini, quindi il VWC di volume ha un valore interpolato anche in quelle date, coerente con un
+      VWC che varia in modo regolare e lento nel tempo.
+- VV e VH <= 0 -> NaN subito dopo il caricamento (date con copertura parziale: i GTC hanno 0 e nodata
+      dichiarato NaN). Prima lo 0 entrava nel suolo attenuato (ln(1/sqrt(0))) e nel volume, dove
+      sigma = 0 bloccava la ricorsione del pixel da quel frame in poi. Nel log: elenco dei frame con
+      copertura parziale/assente.
 - Parametri b come V10 (validati con dati in situ): B_VOLUME = 0.8 solo nel modello di volume
       VH (Taylor); BPP_VOL_RATIO = 1/3 nei pixel con att2vol (suolo attenuato e VWC iniziale);
-      bpp_list invariati (con la formula corretta il VWC di suolo è il doppio di V10 a parità di bpp)
-      dei rilevatori di transizione (~T²/2 letture invece di T). Stack non smoothati liberati
-      dopo lo STEP 3. Risultati identici.
-- bpp_list ripristinate ai valori testati; BPP_VOL_RATIO = 1 (stesso b in fase di suolo
-      attenuato e di volume, prima 1/3)
+      bpp_list invariati (con la formula corretta il VWC di suolo è il doppio di V10 a parità di bpp).
+      Configurazione usata nei run V13-V15: BPP_VOL_RATIO = 1/3, B_VOLUME = 0.8 (V16: 1/6; V17: 1/5).
+- M4 (prestazioni): con gli stack in RAM ogni file è letto una sola volta (con gli stack lazy i
+      rilevatori di transizione rileggevano i file, ~T²/2 letture invece di T). Risultati identici.
 """
 import os
 import re
@@ -106,11 +222,11 @@ if SITO == 'ApulianTav':
     bpp_list = [0.12, 0.1]
 
     #ANNI = [2015, 2016, 2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
-    ANNI = [2021, 2022]
+    ANNI = [ 2017, 2018, 2021, 2022]
 if SITO == 'Cologne':
     RONs = [ 'D37', 'A88', 'D139']
     ANNI = [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023]
-    ANNI = [2017]
+    ANNI = [2015, 2016, 2017, 2019]
     bpp_list = [ 0.1, 0.12, 0.14]
 
 if SITO == 'JDS':
@@ -120,9 +236,11 @@ if SITO == 'JDS':
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 MASKED_VH_CLASS = 2   # flag 'masked' nel DB delle mappe di classe VH (*.vh.GTC.ScattClass.img: 0 nodata, 1, 2 = volume)
-MASKED_VHVV     = 0   # flag 'masked' dei rapporti VH/VV usati
+if MASKED != 0:
+    # VH/VV è calcolato dallo stack VV caricato con MASKED: deve essere quello non mascherato
+    raise ValueError("MASKED deve essere 0: il rapporto VH/VV va calcolato da VV e VH non mascherati")
 
-version = '_V13'
+version = '_V17'
 M_INIZIO = 1
 M_FINE = 10     # (R8) definito una sola volta
 
@@ -132,15 +250,17 @@ months_extend   = 6  # mesi da aggiungere ad ogni ciclo
 
 # --- SOGLIE (fisse) ---
 SOGLIA_BARE       = 10**(-7.7/10)   # VH/VV lineare: sotto = suolo nudo
-SMOOTH_WINDOW     = 3               # frame, media mobile centrata usata per il VWC
+SMOOTH_WINDOW     = 3               # frame, media mobile centrata su VV e alpha2 per il calcolo del VWC (S3)
+SMOOTH_WINDOW_VH  = 3               # frame, media mobile centrata sul VH del modello di volume
+ROUGH_EXT_WINDOW_DAYS = 90          # ricerca estesa della roughness: giorni massimi prima del bare2veg (None = disattivata)
+ATT2VOL_FALLBACK_NONVOL = 2         # ripiego att2vol: frame non volume minimi tra i 3 precedenti (None = nessun ripiego)
 MIN_VOLUME_WINDOW = 3               # (S10) frame minimi tra att2vol e vol2att, usato in vol2att e nel merge
-BPP_VOL_RATIO     = 1/3             # b nei pixel con att2vol (suolo attenuato e VWC iniziale) = bpp * BPP_VOL_RATIO (come V10)
+BPP_VOL_RATIO     = 1/5             # b nei pixel con att2vol (suolo attenuato e VWC iniziale) = bpp * BPP_VOL_RATIO (V17; run V16: 1/6; fino a V15 1/3)
 B_VOLUME          = 0.8             # b del modello di volume VH (Taylor), fisso come in V10; None = bpp * BPP_VOL_RATIO
 VWC_START_MIN     = 0.0             # (M2) VWC iniziale minimo accettato (per ora nessuna soglia: >0 già in get_vwc_att2vol)
 START_WINDOW      = 5               # (M2) finestra (pixel) della mediana locale del VWC iniziale (5x5 = 200 m a 40 m)
 START_MIN_PX      = 3               # (M2) vicini validi minimi nella finestra per usare la mediana locale
 DT_INCOHERENT     = -3              # frame: att2vol - bare2veg < DT_INCOHERENT -> transizione impossibile
-NAN_AS_UNKNOWN    = True            # (S4) frame NaN = stato sconosciuto nei rilevatori di transizione
 LOAD_IN_MEMORY    = True            # (M4) stack caricati in RAM dopo allineamento e smoothing: ogni file
                                     # letto una sola volta (con False gli stack restano lazy/dask e
                                     # vengono riletti a ogni calcolo; ApulianTav ~50 GB di picco)
@@ -234,7 +354,7 @@ for ANNO_INIZIO in ANNI:
             # --- PARAMETRI CICLI ---
             prev_veg2bare_dates = None   # (S8) date (datetime64 per pixel) del ciclo precedente
             prev_bare2veg_dates = None
-            df_vv_curr = df_vh_curr = df_SSM_curr = df_alpha2_curr = df_vhvv_curr = df_vh_masked_curr = None
+            df_vv_curr = df_vh_curr = df_SSM_curr = df_alpha2_curr = df_vh_masked_curr = None
 
             for cycle_count in range(1, max_cycles + 1):
                 logger.info(f"\n{'='*60}\nCICLO COLTURALE {cycle_count}/{max_cycles}\n{'='*60}")
@@ -251,23 +371,18 @@ for ANNO_INIZIO in ANNI:
                     df_alpha2 = get_alpha2_decorr_data(DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, SENS)
                     df_vh_masked = get_masking_data(
                         DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED_VH_CLASS, SENS)
-                    df_vhvv = get_VHVV_data(
-                        DB_NAME, SITO, ANNO_INIZIO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED_VHVV, SENS)
 
                     df_vv_prec, df_vh_prec, _, _, df_SSM_prec, _, _ = get_filtered_data(
                         DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED, SENS)
                     df_alpha2_prec = get_alpha2_decorr_data(DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, SENS)
                     df_vh_masked_prec = get_masking_data(
                         DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED_VH_CLASS, SENS)
-                    df_vhvv_prec = get_VHVV_data(
-                        DB_NAME, SITO, ANNO_INIZIO-1, 11, 12, ORBITA, TRACK, MASKED_VHVV, SENS)
 
                     df_vv_curr        = concat_and_dedup(df_vv_prec,        df_vv)
                     df_vh_curr        = concat_and_dedup(df_vh_prec,        df_vh)
                     df_SSM_curr       = concat_and_dedup(df_SSM_prec,       df_SSM)
                     df_alpha2_curr    = concat_and_dedup(df_alpha2_prec, df_alpha2)
                     df_vh_masked_curr = concat_and_dedup(df_vh_masked_prec, df_vh_masked)
-                    df_vhvv_curr      = concat_and_dedup(df_vhvv_prec,      df_vhvv)
 
                     # (R2) controlli sugli input anche nel ciclo 1
                     check_anno, check_m_start, check_m_end = ANNO_INIZIO, M_INIZIO, M_FINE
@@ -295,9 +410,6 @@ for ANNO_INIZIO in ANNI:
                         df_vh_masked_new = get_masking_data(
                             DB_NAME, SITO, new_year_start, new_month_start, new_month_end,
                             ORBITA, TRACK, MASKED_VH_CLASS, SENS)
-                        df_vhvv_new = get_VHVV_data(
-                            DB_NAME, SITO, new_year_start, new_month_start, new_month_end,
-                            ORBITA, TRACK, MASKED_VHVV, SENS)
                     else:
                         df_vv_a, df_vh_a, _, _, df_SSM_a, _, _ = get_filtered_data(
                             DB_NAME, SITO, new_year_start, new_month_start, 12,
@@ -308,9 +420,6 @@ for ANNO_INIZIO in ANNI:
                         df_vh_masked_a = get_masking_data(
                             DB_NAME, SITO, new_year_start, new_month_start, 12,
                             ORBITA, TRACK, MASKED_VH_CLASS, SENS)
-                        df_vhvv_a = get_VHVV_data(
-                            DB_NAME, SITO, new_year_start, new_month_start, 12,
-                            ORBITA, TRACK, MASKED_VHVV, SENS)
 
                         df_vv_b, df_vh_b, _, _, df_SSM_b, _, _ = get_filtered_data(
                             DB_NAME, SITO, new_year_end, 1, new_month_end,
@@ -321,16 +430,12 @@ for ANNO_INIZIO in ANNI:
                         df_vh_masked_b = get_masking_data(
                             DB_NAME, SITO, new_year_end, 1, new_month_end,
                             ORBITA, TRACK, MASKED_VH_CLASS, SENS)
-                        df_vhvv_b = get_VHVV_data(
-                            DB_NAME, SITO, new_year_end, 1, new_month_end,
-                            ORBITA, TRACK, MASKED_VHVV, SENS)
 
                         df_vv_new        = concat_and_dedup(df_vv_a,        df_vv_b)
                         df_vh_new        = concat_and_dedup(df_vh_a,        df_vh_b)
                         df_SSM_new       = concat_and_dedup(df_SSM_a,       df_SSM_b)
                         df_alpha2_new    = concat_and_dedup(df_alpha2_a, df_alpha2_b)
                         df_vh_masked_new = concat_and_dedup(df_vh_masked_a, df_vh_masked_b)
-                        df_vhvv_new      = concat_and_dedup(df_vhvv_a,      df_vhvv_b)
 
                     if df_vv_new.empty:
                         logger.warning(f"Nessun nuovo dato VV per l'estensione {query_range}")
@@ -340,14 +445,13 @@ for ANNO_INIZIO in ANNI:
                     df_SSM_curr       = concat_and_dedup(df_SSM_curr,       df_SSM_new)
                     df_alpha2_curr    = concat_and_dedup(df_alpha2_curr,    df_alpha2_new)
                     df_vh_masked_curr = concat_and_dedup(df_vh_masked_curr, df_vh_masked_new)
-                    df_vhvv_curr      = concat_and_dedup(df_vhvv_curr,      df_vhvv_new)
 
                     # l'intervallo non è più un singolo anno: niente controllo di copertura attesa
                     check_anno, check_m_start, check_m_end = None, None, None
 
                 # (R2) un solo controllo per ciclo, sui dataframe finali
                 check_inputs({"VV": df_vv_curr, "VH": df_vh_curr, "SSM": df_SSM_curr,
-                              "alpha2": df_alpha2_curr, "VH_m": df_vh_masked_curr, "VHVV": df_vhvv_curr},
+                              "alpha2": df_alpha2_curr, "VH_m": df_vh_masked_curr},
                              ORBITA, TRACK, other_tracks=other_tracks, anno=check_anno,
                              m_start=check_m_start, m_end=check_m_end, strict=False)
 
@@ -357,10 +461,9 @@ for ANNO_INIZIO in ANNI:
                 stack_vh_curr        = load_stack_from_df(df_vh_curr,        "VH",     required=True, context=ctx)
                 stack_ssm_curr       = load_stack_from_df(df_SSM_curr,       "SSM",    required=True, context=ctx)
                 stack_alpha2_raw     = load_stack_from_df(df_alpha2_curr,    "alpha2", required=True, context=ctx)
-                stack_vhvv_curr      = load_stack_from_df(df_vhvv_curr,      "VHVV",   required=True, context=ctx)
                 stack_vh_masked_curr = load_stack_from_df(df_vh_masked_curr, "VH_m",   required=True, context=ctx)
                 for nm, st in [("VV", stack_vv_raw), ("VH", stack_vh_curr), ("SSM", stack_ssm_curr),
-                    ("alpha2", stack_alpha2_raw), ("VHVV", stack_vhvv_curr), ("VH_m", stack_vh_masked_curr)]:
+                    ("alpha2", stack_alpha2_raw), ("VH_m", stack_vh_masked_curr)]:
                     check_stack(st, nm, strict=False)
                     if nm != "VV":
                         check_same_grid(st, stack_vv_raw, nm, strict=False)
@@ -372,8 +475,6 @@ for ANNO_INIZIO in ANNI:
                 check_alignment(stack_ssm_curr, stack_vv_raw, "ssm")
                 stack_alpha2_raw     = align_to(stack_alpha2_raw,     stack_vv_raw)
                 check_alignment(stack_alpha2_raw, stack_vv_raw, "alpha2")
-                stack_vhvv_curr      = align_to(stack_vhvv_curr,      stack_vv_raw)
-                check_alignment(stack_vhvv_curr, stack_vv_raw, "vhvv")
                 stack_vh_masked_curr = align_to(stack_vh_masked_curr, stack_vv_raw)
                 check_alignment(stack_vh_masked_curr, stack_vv_raw, "vh_m")
 
@@ -382,10 +483,38 @@ for ANNO_INIZIO in ANNI:
                 stack_vh_curr        = to_memory(stack_vh_curr,        "VH")
                 stack_ssm_curr       = to_memory(stack_ssm_curr,       "SSM")
                 stack_alpha2_raw     = to_memory(stack_alpha2_raw,     "alpha2")
-                stack_vhvv_curr      = to_memory(stack_vhvv_curr,      "VHVV")
                 stack_vh_masked_curr = to_memory(stack_vh_masked_curr, "VH_m")
 
-                # (S3) Smoothing solo per il calcolo del VWC; la roughness usa i dati *_raw
+                # (ZERI) Nelle date in cui l'acquisizione non copre tutta la scena i GTC hanno VV = VH = 0
+                # (nodata dichiarato NaN, quindi non mascherati in lettura). Qui diventano NaN: altrimenti
+                # entrano come valori reali (suolo attenuato ln(1/sqrt(0)), roughness 0, e nel volume
+                # sigma = 0 blocca la ricorsione del pixel per tutti i frame successivi). Con NaN il frame
+                # viene saltato e il calcolo riprende dal frame valido successivo.
+                stack_vv_raw  = stack_vv_raw.where(stack_vv_raw > 0)
+                stack_vh_curr = stack_vh_curr.where(stack_vh_curr > 0)
+                # (V16) frame/pixel senza VV misurato: il VWC in uscita non viene derivato (NaN nel periodo
+                # vegetativo). Lo smoothing e la ricorsione del volume continuano a usare i frame vicini.
+                vv_nodata = stack_vv_raw.isnull().load()
+                frac_vv0 = stack_vv_raw.isnull().mean(dim=("y", "x")).values
+                gap_frames = [f"{str(t)[:10]} ({f:.0%})" for t, f in zip(stack_vv_raw.time.values, frac_vv0)
+                              if f > np.median(frac_vv0) + 0.05]
+                _report("WARN" if gap_frames else "OK",
+                        f"VV/VH <= 0 -> NaN: {len(gap_frames)} frame con copertura parziale/assente"
+                        + (f": {', '.join(gap_frames)}" if gap_frames else ""))
+
+                # (VHVV) rapporto VH/VV lineare calcolato dagli stack VV e VH non mascherati e non smoothati,
+                # già allineati: sostituisce i file clipped_VHVV del DB (mancanti in alcune date per Cologne,
+                # assenti per JDS). Dove i file del DB esistono il risultato è identico (diff. relativa < 1e-7,
+                # stessi NaN). VV <= 0 (fuori copertura dell'acquisizione, i GTC hanno 0) -> NaN, come nel DB.
+                stack_vhvv_curr = (stack_vh_curr / stack_vv_raw).where(stack_vv_raw > 0)
+                stack_vhvv_curr.name = "VHVV"
+                n_nan_vhvv = stack_vhvv_curr.isnull().mean(dim=("y", "x")).values
+                logger.info(f"VHVV calcolato da VH/VV: frazione NaN per frame min {n_nan_vhvv.min():.3f}, "
+                            f"mediana {np.median(n_nan_vhvv):.3f}, max {n_nan_vhvv.max():.3f}")
+
+                # (S3) Smoothing solo per il calcolo del VWC (suolo attenuato, VWC iniziale, veg2bare);
+                # roughness e bare2veg usano i dati *_raw. I NaN (VV/VH <= 0, alpha2 mancante) sono
+                # ignorati dalla media mobile (min_periods=1): nessun bias da zeri.
                 stack_vv_curr     = to_memory(smooth_time_linear(stack_vv_raw,     window=SMOOTH_WINDOW, center=True), "VV smooth")
                 stack_alpha2_curr = to_memory(smooth_time_linear(stack_alpha2_raw, window=SMOOTH_WINDOW, center=True), "alpha2 sm")
 
@@ -398,7 +527,7 @@ for ANNO_INIZIO in ANNI:
                 if cycle_count == 1:
                     bare2veg, roughness_map1, roughness_map2, roughness_map3 = run_dynamic_roughness_alpha2(
                         stack_vv_raw, stack_vhvv_curr, stack_alpha2_raw, df_inc,
-                        SENS, POL, soglia_bare=SOGLIA_BARE, nan_as_unknown=NAN_AS_UNKNOWN)
+                        SENS, POL, soglia_bare=SOGLIA_BARE)
                     pre_veg_rough_stack = run_pre_vegetation_roughness_alpha2(stack_vv_raw, stack_alpha2_raw, bare2veg)
                     no_prev_flag = None
                 else:
@@ -412,8 +541,7 @@ for ANNO_INIZIO in ANNI:
                     bare2veg, roughness_map1, roughness_map2, roughness_map3 = run_dynamic_roughness_second_crop_alpha2(
                         stack_vv_raw, stack_vhvv_curr, stack_alpha2_raw, df_inc,
                         SENS, POL, soglia_bare=SOGLIA_BARE,
-                        calib_t_harvest=prev_veg2bare, calib_t_prev_start=prev_bare2veg,
-                        nan_as_unknown=NAN_AS_UNKNOWN)
+                        calib_t_harvest=prev_veg2bare, calib_t_prev_start=prev_bare2veg)
                     pre_veg_rough_stack = run_pre_vegetation_roughness_second_crop_alpha2(
                         stack_vv_raw, stack_alpha2_raw, bare2veg, prev_veg2bare, allow_no_prev=True)
 
@@ -443,18 +571,38 @@ for ANNO_INIZIO in ANNI:
                     logger.warning("Nessun pixel valido, stop.")
                     break
 
-                # (S7) media di R in t-1 e t-2: si assume che le lavorazioni del suolo siano
-                # concluse almeno 12 giorni prima che il SAR rilevi la vegetazione
-                mean_roughness_2d = (roughness_map1 + roughness_map2) / 2
-
-                # (M1) flag sulla roughness, solo segnalazione (il VWC è calcolato comunque):
-                # 0 ok, 1 R anomala, 2 SSM al minimo in t-1/t-2, 3 entrambe, 4 R non calcolabile,
-                # -9999 senza bare2veg
+                # (S7) R usata nel VWC: media di R(t-1) e R(t-2) (lavorazioni del suolo concluse
+                # almeno 12 giorni prima che il SAR rilevi la vegetazione). Se una delle due manca
+                # (alpha2/SSM o VV mancanti in quella data) si usa l'altra, se mancano entrambe R(t-3).
+                # Sempre valori del pixel stesso; la fonte è salvata in mappa_roughness_source.
                 b2v_valid = np.isfinite(bare2veg.values) & (bare2veg.values != -9999)
                 ssm_t1 = values_at_index(stack_ssm_curr, bare2veg, offset=0)    # t-1
                 ssm_t2 = values_at_index(stack_ssm_curr, bare2veg, offset=-1)   # t-2
+                ssm_t3 = values_at_index(stack_ssm_curr, bare2veg, offset=-2)   # t-3
+                r_used, ssm_min_used, rough_source, rsrc_summary = select_roughness(
+                    roughness_map1, roughness_map2, roughness_map3, ssm_t1, ssm_t2, ssm_t3, b2v_valid)
+                # (V17) ricerca estesa: se R(t-1..t-3) mancano tutte, R del frame nudo più recente prima
+                # di t-3 entro ROUGH_EXT_WINDOW_DAYS (VV e alpha2 non smoothati del pixel); fonte = 5
+                rough_ext_days = np.full(r_used.shape, np.nan)
+                if ROUGH_EXT_WINDOW_DAYS is not None:
+                    r_ext, ssm_ext, rough_ext_days = extend_roughness(
+                        stack_vv_raw, stack_alpha2_raw, stack_vhvv_curr, stack_ssm_curr, bare2veg,
+                        need_mask=(rough_source == R_SRC_NONE), window_days=ROUGH_EXT_WINDOW_DAYS,
+                        soglia_bare=SOGLIA_BARE, lower_idx=(prev_veg2bare if cycle_count > 1 else None))
+                    got = np.isfinite(r_ext)
+                    r_used[got] = r_ext[got]; ssm_min_used[got] = ssm_ext[got]; rough_source[got] = R_SRC_EXT
+                    rsrc_summary["nessuna"] -= int(got.sum()); rsrc_summary["frame precedente"] = int(got.sum())
+                    if got.any():
+                        rsrc_summary["giorni prima (mediana)"] = int(np.nanmedian(rough_ext_days[got]))
+                mean_roughness_2d = xr.DataArray(r_used, coords=roughness_map1.coords, dims=roughness_map1.dims)
+                _report("WARN" if rsrc_summary["nessuna"] else "OK",
+                        f"roughness usata {cycle_suffix}: " + ", ".join(f"{k}={v}" for k, v in rsrc_summary.items()))
+
+                # (M1) flag sulla roughness usata, solo segnalazione (il VWC è calcolato comunque):
+                # 0 ok, 1 R anomala, 2 SSM al minimo nelle date usate, 3 entrambe, 4 R non calcolabile,
+                # -9999 senza bare2veg
                 rough_flags, rough_summary = flag_roughness(
-                    roughness_map1, roughness_map2, ssm_t1, ssm_t2, b2v_valid,
+                    mean_roughness_2d, ssm_min_used, b2v_valid,
                     ssm_floor=SSM_FLOOR, z_thresh=ROUGH_Z_THRESH)
                 n_flagged = rough_summary["calibrati"] - rough_summary["ok"]
                 _report("WARN" if n_flagged else "OK",
@@ -476,7 +624,6 @@ for ANNO_INIZIO in ANNI:
                 df_SSM_curr       = df_SSM_curr[df_SSM_curr['date']             >= t_cut_date].reset_index(drop=True)
                 df_alpha2_curr    = df_alpha2_curr[df_alpha2_curr['date']       >= t_cut_date].reset_index(drop=True)
                 df_vh_masked_curr = df_vh_masked_curr[df_vh_masked_curr['date'] >= t_cut_date].reset_index(drop=True)
-                df_vhvv_curr      = df_vhvv_curr[df_vhvv_curr['date']          >= t_cut_date].reset_index(drop=True)
 
                 # Taglia stack
                 stack_vv_curr        = stack_vv_curr.sel(        time=stack_vv_curr.time        >= t_cut_date)
@@ -485,6 +632,7 @@ for ANNO_INIZIO in ANNI:
                 stack_ssm_curr       = stack_ssm_curr.sel(       time=stack_ssm_curr.time       >= t_cut_date)
                 stack_vhvv_curr      = stack_vhvv_curr.sel(      time=stack_vhvv_curr.time      >= t_cut_date)
                 stack_vh_masked_curr = stack_vh_masked_curr.sel( time=stack_vh_masked_curr.time >= t_cut_date)
+                vv_nodata            = vv_nodata.sel(            time=vv_nodata.time            >= t_cut_date)
 
                 # (M4) gli stack non smoothati servono solo fino allo STEP 2 (roughness e flag)
                 del stack_vv_raw, stack_alpha2_raw
@@ -521,17 +669,21 @@ for ANNO_INIZIO in ANNI:
                 # =============================================================
                 # STEP 4: ATT -> VOL
                 # =============================================================
-                att2vol, att2vol_2, att2vol_3 = run_dynamic_att2vol_V2(
+                # regola standard (3 non volume + 3 volume) e, solo dove non trova nulla, ripiego
+                # (almeno ATT2VOL_FALLBACK_NONVOL dei 3 frame precedenti non volume)
+                att2vol, att2vol_2, att2vol_3, att2vol_source = run_dynamic_att2vol_V2(
                     stack_vh_masked_curr, bare2veg=bare2veg,
-                    min_frames_before=3, min_frames_after=3, nan_as_unknown=NAN_AS_UNKNOWN)
+                    min_frames_before=3, min_frames_after=3,
+                    fallback_min_nonvol=ATT2VOL_FALLBACK_NONVOL, return_source=True)
+                _report("INFO", f"att2vol {cycle_suffix}: regola standard {int((att2vol_source == 0).sum())} px, "
+                                f"ripiego {int((att2vol_source == 1).sum())} px")
 
                 # =============================================================
                 # STEP 5: VEG -> BARE
                 # =============================================================
                 veg2bare = run_dynamic_roughness_post_harvest_V2(
                     stack_vv_curr, stack_vhvv_curr, stack_ssm_curr, df_text, df_inc,
-                    SENS, POL, calib_start_map=bare2veg, soglia_bare=SOGLIA_BARE,
-                    nan_as_unknown=NAN_AS_UNKNOWN)
+                    SENS, POL, calib_start_map=bare2veg, soglia_bare=SOGLIA_BARE)
 
                 # =============================================================
                 # SALVATAGGIO MAPPE DI TRANSIZIONE
@@ -556,8 +708,14 @@ for ANNO_INIZIO in ANNI:
                 save_map(mean_roughness_2d, out_path("mappa_mean_roughness_2d"))
                 # (M1) etichette: 0 ok, 1 anomala, 2 SSM al minimo, 3 entrambe, 4 non calcolabile, -9999 senza bare2veg
                 save_map(xr.DataArray(rough_flags, coords=roughness_map1.coords, dims=roughness_map1.dims), out_path("mappa_roughness_flags"))
+                # fonte della R usata: 0 media t-1,t-2, 1 solo t-1, 2 solo t-2, 3 t-3, 4 nessuna, -9999 senza bare2veg
+                save_map(xr.DataArray(rough_source, coords=roughness_map1.coords, dims=roughness_map1.dims), out_path("mappa_roughness_source"))
+                # (V17) giorni tra la data della R estesa (fonte 5) e il bare2veg; -9999 negli altri pixel
+                save_map(xr.DataArray(rough_ext_days.astype(np.float32), coords=roughness_map1.coords, dims=roughness_map1.dims), out_path("mappa_roughness_giorni_estesa"))
                 save_map(veg2bare, out_path("mappa_veg2bare"))
                 save_map(att2vol, out_path("mappa_att2vol"))
+                # regola usata per att2vol: 0 standard, 1 ripiego, -9999 nessun att2vol (solo segnalazione)
+                save_map(xr.DataArray(att2vol_source, coords=att2vol.coords, dims=att2vol.dims), out_path("mappa_att2vol_source"))
                 save_doy(bare2veg, "bare2veg")
                 save_doy(veg2bare, "veg2bare")
                 save_doy(att2vol,  "att2vol")
@@ -600,8 +758,7 @@ for ANNO_INIZIO in ANNI:
                 # (S10) stessa finestra minima di volume usata anche nel merge (STEP 7)
                 vol2att = run_dynamic_volume_atten(
                     stack_vh_masked_curr, calib_att2vol_map=att2vol_filtered,
-                    min_frames_before=2, min_frames_after=2, min_volume_window=MIN_VOLUME_WINDOW,
-                    nan_as_unknown=NAN_AS_UNKNOWN)
+                    min_frames_before=2, min_frames_after=2, min_volume_window=MIN_VOLUME_WINDOW)
                 save_map(vol2att, out_path("mappa_vol2att"))
                 save_doy(vol2att, "vol2att")
 
@@ -652,7 +809,7 @@ for ANNO_INIZIO in ANNI:
                     b_volume = B_VOLUME if B_VOLUME is not None else bpp_vol
                     vwc_stack_volume = run_dynamic_VWC_volume_smoothing_Taylor(stack_vv_curr, stack_vh_curr,
                         df_inc, att2vol_filtered, vwc_start_combined,
-                        b_volume, 'VH', smooth_window=SMOOTH_WINDOW)
+                        b_volume, 'VH', smooth_window=SMOOTH_WINDOW_VH)
 
                     time_idx = xr.DataArray(
                         np.arange(len(vwc_stack_soil_att_masked.time)),
@@ -676,9 +833,21 @@ for ANNO_INIZIO in ANNI:
 
                     vwc_stack_joined_sen_mask = run_dynamic_masking_after_senescence(
                         stack_vv_curr, vwc_stack_joined, veg2bare)
+                    # (V16) nessun VWC derivato dove il VV non è misurato (date senza copertura): NaN.
+                    # Fuori dal periodo vegetativo apply_vegetation_period_mask rimette 0 (suolo nudo).
+                    vwc_stack_joined_sen_mask = vwc_stack_joined_sen_mask.where(
+                        ~vv_nodata.reindex_like(vwc_stack_joined_sen_mask, fill_value=False))
                     # (S5) 0 = assenza di vegetazione, NaN = non valutato (sostituisce fillna(0))
                     vwc_stack_joined_sen_mask = apply_vegetation_period_mask(
                         vwc_stack_joined_sen_mask, bare2veg, veg2bare)
+
+                    # (V16) frame senza VV misurato nel periodo vegetativo: VWC = media del frame
+                    # precedente e del successivo (se entrambi validi); traccia in mappa_VWC_n_interpolati
+                    vwc_stack_joined_sen_mask, n_interp_pix, n_interp_frame = interpolate_vwc_gaps(
+                        vwc_stack_joined_sen_mask, vv_nodata)
+                    times_i = vwc_stack_joined_sen_mask.time.values
+                    _report("INFO", f"VWC interpolati bpp={bpp} {cycle_suffix}: " +
+                            (", ".join(f"{str(times_i[k])[:10]} ({n} px)" for k, n in enumerate(n_interp_frame) if n) or "nessuno"))
 
                     # (S6) conteggio VWC non validi (negativi = tau > 1, infiniti)
                     vwc_invalid_count = check_vwc_validity(
@@ -695,6 +864,7 @@ for ANNO_INIZIO in ANNI:
                     save_map(vwc_start_combined, os.path.join(dir_rough, f"mappa_VWC_start_combined_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
                     save_map(vwc_start_source, os.path.join(dir_rough, f"mappa_VWC_start_source_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
                     save_map(xr.DataArray(vwc_invalid_count, coords=bare2veg.coords, dims=bare2veg.dims), os.path.join(dir_rough, f"mappa_VWC_invalid_count_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
+                    save_map(xr.DataArray(n_interp_pix, coords=bare2veg.coords, dims=bare2veg.dims), os.path.join(dir_rough, f"mappa_VWC_n_interpolati_{SITO}_{str(M_FINE)}_bpp_{bpp}_{cycle_suffix}.tif"))
 
                 # =============================================================
                 # STEP 8: PREPARA IL CICLO SUCCESSIVO (via date, S8)

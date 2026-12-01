@@ -27,28 +27,19 @@ from utils_VWC_calc import *
 from utils_postprocess import *
 
 '''
-Logica a tre stati per i rilevatori di transizione (nan_as_unknown=True):
-un frame NaN non è né "nudo"/"vegetato" né "volume"/"non volume", ma "sconosciuto".
-Una transizione è accettata solo se TUTTI i frame della finestra di rilevamento sono validi.
-Con nan_as_unknown=False (default) il comportamento è quello originale:
-NaN in VH/VV = vegetato, NaN nella maschera VH = non volume.
+Stati per i rilevatori di transizione (logica originale V10/V11):
+NaN in VH/VV = vegetato (NaN < soglia è False), NaN nella maschera VH = non volume.
 '''
-def _bare_veg_states(stack_vhvv, soglia_bare, nan_as_unknown=False):
-    """Restituisce (is_bare, is_veg, unknown); unknown è None nella modalità originale."""
-    if nan_as_unknown:
-        unknown = stack_vhvv.isnull()
-        return (stack_vhvv < soglia_bare) & ~unknown, (stack_vhvv >= soglia_bare) & ~unknown, unknown
+def _bare_veg_states(stack_vhvv, soglia_bare):
+    """Restituisce (is_bare, is_veg)."""
     is_bare = stack_vhvv < soglia_bare
-    return is_bare, ~is_bare, None
+    return is_bare, ~is_bare
 
 
-def _vol_states(stack_vh_masked, nan_as_unknown=False):
-    """Restituisce (is_vol, not_vol, unknown); unknown è None nella modalità originale."""
-    if nan_as_unknown:
-        unknown = stack_vh_masked.isnull()
-        return (stack_vh_masked == 2) & ~unknown, (stack_vh_masked != 2) & ~unknown, unknown
+def _vol_states(stack_vh_masked):
+    """Restituisce (is_vol, not_vol)."""
     is_vol = stack_vh_masked == 2
-    return is_vol, ~is_vol, None
+    return is_vol, ~is_vol
 
 
 def _window_ok(t, window):
@@ -58,31 +49,6 @@ def _window_ok(t, window):
         c = state.isel(time=t + off)
         cond = c if cond is None else (cond & c)
     return cond
-
-
-def _window_blocked(t, window, unknown):
-    """True dove la finestra sarebbe una transizione se i frame sconosciuti avessero lo stato
-    richiesto, e almeno un frame è sconosciuto (transizione persa per dati mancanti)."""
-    cond, any_unk = None, None
-    for off, state in window:
-        u = unknown.isel(time=t + off)
-        c = state.isel(time=t + off) | u
-        cond = c if cond is None else (cond & c)
-        any_unk = u if any_unk is None else (any_unk | u)
-    return cond & any_unk
-
-
-def _log_blocked(name, blocked, calib_map):
-    """Riporta i pixel senza transizione che avevano almeno una finestra candidata con dati mancanti."""
-    if blocked is None:
-        return
-    n = int((blocked & calib_map.isnull()).sum())
-    msg = (f"{name}: {n} pixel senza transizione con almeno una finestra candidata "
-           f"bloccata da frame NaN (stato sconosciuto)")
-    if n:
-        logging.warning(msg)
-    else:
-        logging.info(msg)
 
 
 '''
@@ -239,19 +205,18 @@ def run_dynamic_roughness_second_crop(stack_vv, stack_vhvv, stack_ssm, df_text, 
 Funzioni per il calcolo della roughness al primo e al secondo ciclo colturale a partire da alpha2 decorrelato
 '''
 
-def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5, nan_as_unknown=False):
+def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5):
     # Caricamento delle mappe di texture e angolo di incidenza
     map_inc = xr.open_dataset(df_inc['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
 
-    # Maschere: nudo / vegetato (/ sconosciuto se nan_as_unknown)
+    # Maschere: nudo / vegetato (NaN = vegetato)
     # Usiamo il ratio VH/VV che è un ottimo proxy per la biomassa
-    is_bare, is_veg, unknown = _bare_veg_states(stack_vhvv, soglia_bare, nan_as_unknown)
+    is_bare, is_veg = _bare_veg_states(stack_vhvv, soglia_bare)
 
     # Mappa finale degli indici temporali
     calib_t_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t2_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t3_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
-    blocked = xr.zeros_like(calib_t_map, dtype=bool) if unknown is not None else None
 
     logging.info("Analisi a ritroso: individuazione emergenza vegetativa...")
 
@@ -262,8 +227,6 @@ def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sen
         # Questo conferma che non è un errore ma una crescita reale
         window = [(-1, is_bare), (0, is_veg), (1, is_veg), (2, is_veg)]
         emergence = _window_ok(t, window)
-        if blocked is not None:
-            blocked = blocked | _window_blocked(t, window, unknown)
         # Applichiamo solo dove non abbiamo ancora trovato una data
         mask_today = emergence & (np.isnan(calib_t_map))
         if mask_today.any():
@@ -272,7 +235,6 @@ def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sen
             calib_t2_map = calib_t2_map.where(~mask_today, t-2)
             calib_t3_map = calib_t3_map.where(~mask_today, t-3)
 
-    _log_blocked("bare2veg", blocked, calib_t_map)
 
     # Creo le mappe di SSM e backscatter date dall'unioned dei pixel prelevati dalle mappe
     # corrispondenti a t-1 ovvero ottenute nel giorno precedente alla 'emergence' della
@@ -305,7 +267,7 @@ def run_dynamic_roughness_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sen
 
     return calib_t_map.compute(), roughness1, roughness2, roughness3
 
-def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5, calib_t_harvest = None, calib_t_prev_start = None, nan_as_unknown=False):
+def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2, df_inc, sens, pol, soglia_bare=0.5, calib_t_harvest = None, calib_t_prev_start = None):
     # calib_t_prev_start: mappa bare2veg del ciclo precedente (indici sullo stesso stack).
     # Se fornita, la transizione e' ammessa anche nei pixel in cui il ciclo precedente
     # non e' stato rilevato (bare2veg precedente NaN/-9999). I pixel con un ciclo
@@ -315,15 +277,14 @@ def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2,
     map_inc = xr.open_dataset(df_inc['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
 
 
-    # Maschere: nudo / vegetato (/ sconosciuto se nan_as_unknown)
+    # Maschere: nudo / vegetato (NaN = vegetato)
     # Usiamo il ratio VH/VV che è un ottimo proxy per la biomassa
-    is_bare, is_veg, unknown = _bare_veg_states(stack_vhvv, soglia_bare, nan_as_unknown)
+    is_bare, is_veg = _bare_veg_states(stack_vhvv, soglia_bare)
 
     # Mappa finale degli indici temporali
     calib_t_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t2_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t3_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
-    blocked = xr.zeros_like(calib_t_map, dtype=bool) if unknown is not None else None
 
     logging.info("Analisi a ritroso: individuazione emergenza vegetativa...")
 
@@ -348,17 +309,12 @@ def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2,
                 valid_timing = valid_timing | no_prev_cycle
             mask_today = mask_today & valid_timing
 
-        if blocked is not None:
-            b = _window_blocked(t, window, unknown)
-            blocked = blocked | (b if valid_timing is None else (b & valid_timing))
-
         if mask_today.any():
             # Salviamo l'indice t-1: l'ultimo momento di suolo nudo stabile
             calib_t_map = calib_t_map.where(~mask_today, t-1)
             calib_t2_map = calib_t2_map.where(~mask_today, t-2)
             calib_t3_map = calib_t3_map.where(~mask_today, t-3)
 
-    _log_blocked("bare2veg (secondo ciclo)", blocked, calib_t_map)
 
     # Creo le mappe di SSM e backscatter date dall'unioned dei pixel prelevati dalle mappe
     # corrispondenti a t-1 ovvero ottenute nel giorno precedente alla 'emergence' della
@@ -397,19 +353,18 @@ def run_dynamic_roughness_second_crop_alpha2(stack_vv, stack_vhvv, stack_alpha2,
 Funzione per individuare le condizioni di suolo nudo dopo la fine della crescita della vegetazione versione con il check sulla data di inizio della crescita della coltura
 '''
 
-def run_dynamic_roughness_post_harvest_V2(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, calib_start_map = None, soglia_bare=0.5, nan_as_unknown=False):
+def run_dynamic_roughness_post_harvest_V2(stack_vv, stack_vhvv, stack_ssm, df_text, df_inc, sens, pol, calib_start_map = None, soglia_bare=0.5):
 
     # ---  Caricamento delle mappe e degli stack ---
     map_sand = xr.open_dataset(df_text[df_text['texture_class'] == 'sand']['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
     map_clay = xr.open_dataset(df_text[df_text['texture_class'] == 'clay']['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
     map_inc = xr.open_dataset(df_inc['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
 
-    # Maschere: nudo / vegetato (/ sconosciuto se nan_as_unknown)
-    is_bare, is_veg, unknown = _bare_veg_states(stack_vhvv, soglia_bare, nan_as_unknown)
+    # Maschere: nudo / vegetato (NaN = vegetato)
+    is_bare, is_veg = _bare_veg_states(stack_vhvv, soglia_bare)
 
     # Mappe finali per gli indici temporali dei 3 giorni di suolo nudo
     calib_t_map = xr.full_like(stack_vv.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
-    blocked = xr.zeros_like(calib_t_map, dtype=bool) if unknown is not None else None
     logging.info("Analisi: individuazione del termine del ciclo vegetativo...")
 
 
@@ -430,15 +385,10 @@ def run_dynamic_roughness_post_harvest_V2(stack_vv, stack_vhvv, stack_ssm, df_te
             valid_timing = ((t > calib_start_map) & np.isfinite(calib_start_map) & (calib_start_map != -9999))
             mask_today = mask_today & valid_timing
 
-        if blocked is not None:
-            b = _window_blocked(t, window, unknown)
-            blocked = blocked | (b if valid_timing is None else (b & valid_timing))
-
         if mask_today.any():
             # Registriamo l'istante t (primo giorno di suolo nudo) e i due successivi
             calib_t_map = calib_t_map.where(~mask_today, t)
 
-    _log_blocked("veg2bare", blocked, calib_t_map)
     return calib_t_map.compute()
 
 
@@ -460,7 +410,9 @@ def run_dynamic_masking_after_senescence(stack_vv, stack_vwc, calib_t_senesc_map
     )
 
     # Generazione della maschera dinamica 3D (time, y, x) tramite broadcasting automatico
-    dynamic_mask = (time_indices > t_mask_ref) & (~np.isnan(t_mask_ref))
+    # veg2bare è il PRIMO frame di suolo nudo dopo la raccolta (run_dynamic_roughness_post_harvest_V2):
+    # va mascherato anch'esso (>=), altrimenti riceve un VWC di suolo attenuato calcolato su suolo nudo
+    dynamic_mask = (time_indices >= t_mask_ref) & (~np.isnan(t_mask_ref))
 
     # Applicazione della maschera: dove dynamic_mask è True applica il calcolo,
     # altrimenti conserva i valori originali di stack_vwc_allineato
@@ -470,7 +422,7 @@ def run_dynamic_masking_after_senescence(stack_vv, stack_vwc, calib_t_senesc_map
 
 '''
 Funzione per la codifica finale dello stack VWC:
-- 0   dove non c'e' vegetazione: t <= bare2veg (suolo nudo) e t > veg2bare (dopo la senescenza)
+- 0   dove non c'e' vegetazione: t <= bare2veg (suolo nudo) e t >= veg2bare (dalla raccolta in poi)
 - NaN dove il VWC non e' stato valutato: pixel senza bare2veg, dati mancanti, frame mascherati
 - valore calcolato altrove
 Sostituisce il fillna(0) finale, che rendeva indistinguibili "assenza di vegetazione" e "non valutato".
@@ -491,7 +443,9 @@ def apply_vegetation_period_mask(stack_vwc, bare2veg, veg2bare):
     tt = np.arange(n_time)[:, None, None]
 
     before_veg = b2v_ok[None] & (tt <= b2v[None])
-    after_veg  = b2v_ok[None] & v2b_ok[None] & (tt > v2b[None])   # stessa convenzione (>) del mascheramento post-senescenza
+    # veg2bare = primo frame di suolo nudo -> 0 anche quel frame (>=), stessa convenzione del
+    # mascheramento post-senescenza; simmetrico a bare2veg = ultimo frame nudo (t <= bare2veg -> 0)
+    after_veg  = b2v_ok[None] & v2b_ok[None] & (tt >= v2b[None])
 
     vals[:, ~b2v_ok] = np.nan                 # pixel mai vegetati/rilevati -> non valutati
     vals[before_veg | after_veg] = 0.0        # assenza di vegetazione
@@ -501,6 +455,30 @@ def apply_vegetation_period_mask(stack_vwc, bare2veg, veg2bare):
                  f"valori NaN (non valutati): {int(np.isnan(vals).sum())}")
 
     return xr.DataArray(vals, coords=stack_vwc.coords, dims=stack_vwc.dims, name="VWC")
+
+
+
+def interpolate_vwc_gaps(stack_vwc, gap_mask):
+    """
+    Frame senza VV misurato (gap_mask True) e VWC NaN: il valore diventa la media dei VWC del frame
+    precedente e del successivo (valori finali, dopo apply_vegetation_period_mask), solo se entrambi
+    sono finiti. Si usano i vicini originali (nessuna catena di interpolazioni). Gli altri NaN non
+    vengono toccati. Restituisce (stack, n_interpolati per pixel (2D int16), n per frame (1D)).
+    """
+    stack_vwc = stack_vwc.transpose("time", ...)
+    vals = np.array(stack_vwc.values, dtype=np.float32, copy=True)
+    orig = vals.copy()
+    gap = np.asarray(gap_mask.reindex_like(stack_vwc, fill_value=False).transpose("time", ...).values, dtype=bool)
+    n_pix = np.zeros(vals.shape[1:], dtype=np.int16)
+    n_frame = np.zeros(vals.shape[0], dtype=np.int64)
+    for t in range(1, vals.shape[0] - 1):
+        m = gap[t] & np.isnan(orig[t]) & np.isfinite(orig[t-1]) & np.isfinite(orig[t+1])
+        if m.any():
+            vals[t][m] = (orig[t-1][m] + orig[t+1][m]) / 2
+            n_pix[m] += 1
+            n_frame[t] = int(m.sum())
+    out = xr.DataArray(vals, coords=stack_vwc.coords, dims=stack_vwc.dims, name=stack_vwc.name)
+    return out, n_pix, n_frame
 
 '''
 Funzione per effettuare il mascheramento dinamico dei pixel prima di veg2bare e dopo  att
@@ -545,11 +523,19 @@ def run_dynamic_masking_test_bpp(stack_vv, stack2mask, bare2veg_map, att2vol_map
 Funzione ottenuta spacchettando run_dynamic_atten_volume_V3() per ottenere solo la data del passaggio ATT -> VOL
 imponendo anche un limite sulla fase di crescita iniziale
 '''
-def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, min_frames_after=3, nan_as_unknown=False):
+def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, min_frames_after=3,
+                           fallback_min_nonvol=None, return_source=False):
+    """
+    att->vol: min_frames_before frame NON volume seguiti da min_frames_after frame di volume, dopo bare2veg.
+    fallback_min_nonvol (es. 2): seconda passata SOLO sui pixel rimasti senza att->vol, in cui basta che
+        almeno fallback_min_nonvol dei min_frames_before frame precedenti siano non volume (tollera un
+        frame isolato classificato come volume poco prima dell'inizio vero). Gli att->vol trovati dalla
+        regola standard non vengono modificati. None = nessun ripiego (comportamento precedente).
+    return_source=True: restituisce anche la mappa della regola usata (0 standard, 1 ripiego, -9999 nessuno).
+    """
 
-    is_vol, not_vol, unknown = _vol_states(stack_vh_masked, nan_as_unknown)
+    is_vol, not_vol = _vol_states(stack_vh_masked)
     calib_t_map = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
-    blocked = xr.zeros_like(calib_t_map, dtype=bool) if unknown is not None else None
     calib_t2_map  = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t3_map  = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
 
@@ -587,16 +573,31 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
             )
             mask_today = mask_today & valid_timing
 
-        if blocked is not None:
-            b = _window_blocked(t, window, unknown)
-            blocked = blocked | (b if valid_timing is None else (b & valid_timing))
-
         if mask_today.any():
             calib_t_map = calib_t_map.where(~mask_today, t-1)
             calib_t2_map  = calib_t2_map.where(~mask_today, t-2)
             calib_t3_map  = calib_t3_map.where(~mask_today, t-3)
 
-    _log_blocked("att2vol", blocked, calib_t_map)
+
+    n_standard = int(np.sum(np.isfinite(calib_t_map.values)))
+    source = np.where(np.isfinite(calib_t_map.values), 0, -9999).astype(np.int16)
+
+    # Ripiego: seconda passata solo sui pixel senza att->vol dalla regola standard
+    if fallback_min_nonvol is not None:
+        logging.info(f"Ripiego att->vol: almeno {fallback_min_nonvol} su {min_frames_before} frame non volume prima...")
+        for t in range(min_frames_before, len(stack_vh_masked.time) - min_frames_after + 1):
+            n_nonvol = sum(not_vol.isel(time=t - k).astype(np.int8) for k in range(1, min_frames_before + 1))
+            after_ok = _window_ok(t, [(k, is_vol) for k in range(0, min_frames_after)])
+            mask_today = (n_nonvol >= fallback_min_nonvol) & after_ok & calib_t_map.isnull()
+            if bare2veg is not None:
+                mask_today = mask_today & (t > bare2veg_da) & bare2veg_da.notnull()
+            if mask_today.any():
+                calib_t_map = calib_t_map.where(~mask_today, t-1)
+                calib_t2_map  = calib_t2_map.where(~mask_today, t-2)
+                calib_t3_map  = calib_t3_map.where(~mask_today, t-3)
+        source[np.isfinite(calib_t_map.values) & (source == -9999)] = 1
+        logging.info(f"att->vol: {n_standard} pixel con la regola standard, "
+                     f"{int((source == 1).sum())} aggiunti dal ripiego")
 
     # Diagnostica
     n_detected = np.sum(np.isfinite(calib_t_map.values))
@@ -611,6 +612,8 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
     calib_t2_map  = calib_t2_map.fillna(nodata_val)
     calib_t3_map  = calib_t3_map.fillna(nodata_val)
 
+    if return_source:
+        return calib_t_map.compute(), calib_t2_map.compute(), calib_t3_map.compute(), source
     return calib_t_map.compute(), calib_t2_map.compute(), calib_t3_map.compute()
 
 
@@ -700,14 +703,13 @@ def get_vwc_att2vol(stack_vh_masked, stack_vwc, calib_t_map, calib_t2_map, calib
 Funzione per individuare il passaggio da backscatter di volume a suolo attenuato
 '''
 
-def run_dynamic_volume_atten(stack_vh_masked, calib_att2vol_map, min_frames_before=2, min_frames_after=2, min_volume_window=3, nan_as_unknown=False):
+def run_dynamic_volume_atten(stack_vh_masked, calib_att2vol_map, min_frames_before=2, min_frames_after=2, min_volume_window=3):
 
-    is_vol, not_vol, unknown = _vol_states(stack_vh_masked, nan_as_unknown)
+    is_vol, not_vol = _vol_states(stack_vh_masked)
 
     vol2atten_map = xr.full_like(
         stack_vh_masked.isel(time=0), np.nan, dtype=np.float32
     ).drop_vars('time')
-    blocked = xr.zeros_like(vol2atten_map, dtype=bool) if unknown is not None else None
 
     calib_att2vol_ref = calib_att2vol_map.reindex_like(
         stack_vh_masked.isel(time=0), method="nearest"
@@ -743,13 +745,9 @@ def run_dynamic_volume_atten(stack_vh_masked, calib_att2vol_map, min_frames_befo
 
         mask_today = mask_today & valid_timing & valid_window
 
-        if blocked is not None:
-            blocked = blocked | (_window_blocked(t, window, unknown) & valid_timing & valid_window)
-
         if mask_today.any():
             vol2atten_map = vol2atten_map.where(~mask_today, t)
 
-    _log_blocked("vol2att", blocked, vol2atten_map)
     return vol2atten_map.compute()
 
 
@@ -766,7 +764,11 @@ def run_dynamic_masking(stack_vwc, stack_vh_masked):
     for t in range(len(stack_vh_masked.time)):
         vh_t_np = stack_vh_masked.isel(time=t).values
         vwc_t_np = stack_vwc.isel(time=t).values
-        mask_vh = vh_t_np < 2 # eliminiamo i pixel = 2 (crop di volume)
+        # eliminiamo solo i pixel classificati come volume (= 2). Classe mancante (NaN: data senza
+        # copertura o nodata della mappa) = non volume, come nei rilevatori: il valore resta (con VV e
+        # alpha2 smoothati è interpolato dai frame vicini). Prima (vh < 2) NaN < 2 = False annullava
+        # l'intero frame (es. A146 2022-04-12, campi SARAGRI: VWC 0 nel merged).
+        mask_vh = ~(vh_t_np == 2)
         vwc_data_masked[t, :, :] = np.where(mask_vh, vwc_t_np, np.nan)
 
     vwc_stack_masked = xr.DataArray(vwc_data_masked, coords=stack_vwc.coords, dims=stack_vwc.dims, name="VWC")

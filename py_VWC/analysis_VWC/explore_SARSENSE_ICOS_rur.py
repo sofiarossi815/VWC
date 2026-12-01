@@ -13,8 +13,8 @@ from rasterio.features import rasterize
 import sqlite3
 import geopandas as gpd
 import glob
-from .utils import *
-from .utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 from scipy.stats import pearsonr
 from scipy.stats import t
 import seaborn as sns
@@ -189,7 +189,7 @@ def dedup_matches(df, date_col):
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
-ANNO = 2015
+ANNO = 2017
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -200,7 +200,7 @@ bpp_list = [0.12, 0.14]
 TYPE = 'merged'
 flag_field_scale = 1
 flag_field_scale_VWC = 1
-V = 11
+V = 16
 version = f'_V{V}'
 
 sel_crops = ['Winter cereals', 'Spring cereals']   # usato solo per il 2019
@@ -208,7 +208,7 @@ mese_inizio = 3
 mese_fine = 9
 t_days = '5 days'          # tolleranza match SAR - in situ
 t_days_val = '15 days'     # tolleranza match ottico - in situ
-max_gap_days_val = 15      # gap massimo per interpolazione S2
+max_gap_days_val = 16      # gap massimo per interpolazione S2
 
 # --- Impostazioni tipografiche comuni a tutti i plot ---
 FS = 20
@@ -371,6 +371,7 @@ for RON in RONs:
         if flag_field_scale_VWC == 1:
             df_VWC = get_VWC_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, orbit_str, track_str, bpp, SENS, V, TYPE)
             df_VWC_Val = get_VWC_optical_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, 'U', '0', "Val", "all")
+            df_SSM = concat_and_dedup(df_prec = df_SSM)
             print(f"df_VWC: {df_VWC.shape} - df_VWC_Val: {df_VWC_Val.shape}")
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
             VWC_stack_Val = load_stack_from_df(df_VWC_Val, "VWC_Val")

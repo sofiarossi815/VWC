@@ -20,8 +20,8 @@ from rasterio.features import rasterize
 import sqlite3
 import geopandas as gpd
 import glob
-from utils import *
-from utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 from scipy.stats import pearsonr
 from scipy.stats import t
 import seaborn as sns
@@ -87,11 +87,11 @@ M_INIZIO = 1
 M_FINE = 9
 SENS = 'S1'
 POL = 'VV'
-RONs = [ 'A146', 'D124']
+RONs = [ 'A146', 'D124', 'A44']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 bpp_list = [0.1, 0.12]
 TYPE = 'merged'
-V = 11
+V = 16
 version = f'_V{V}'
 
 ORBIT_S2 = "U"
@@ -169,6 +169,7 @@ for RON in RONs:
         df_vv, df_vh, df_shape, df_raster, df_SSM, df_inc, df_text = get_filtered_data(DB_NAME, SITO, ANNO, M_INIZIO,M_FINE, ORBITA, TRACK, MASKED, SENS)
         df_alpha2 = get_alpha2_decorr_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, ORBITA, TRACK, SENS)
         df_alpha2 = concat_and_dedup(df_prec = df_alpha2)
+        df_SSM = concat_and_dedup(df_prec = df_SSM)
         vh_stack = load_stack_from_df(df_vh, "VH")
         vv_stack = load_stack_from_df(df_vv, "VV")
         alpha2_stack = load_stack_from_df(df_alpha2, "alpha2")

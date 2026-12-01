@@ -114,32 +114,154 @@ def calc_roughness_alpha2(vv, alpha2):
 
 
 '''
+Scelta della roughness usata nel VWC (sempre valori del pixel stesso, nella sua fase di suolo nudo):
+  R(t-1) e R(t-2) valide -> media (S7: lavorazioni concluse ~12 giorni prima dell'emergenza)
+  solo una delle due     -> quella disponibile
+  nessuna delle due      -> R(t-3)
+  nessuna                -> NaN (VWC di suolo attenuato non valutato)
+Valida = finita e > 0. Le R mancano soprattutto per alpha2 NaN (SSM SMOSAR mancante) o VV mancante
+(date senza copertura). La mappa mappa_roughness_source registra il caso usato (solo segnalazione).
+'''
+R_SRC_MEAN12  = 0       # media di R(t-1) e R(t-2)
+R_SRC_T1      = 1       # solo R(t-1)
+R_SRC_T2      = 2       # solo R(t-2)
+R_SRC_T3      = 3       # R(t-3)
+R_SRC_NONE    = 4       # nessuna R valida
+R_SRC_EXT     = 5       # frame nudo precedente a t-3 (ricerca estesa, extend_roughness)
+R_SRC_NODATA  = -9999   # pixel senza bare2veg
+
+
+def select_roughness(r1, r2, r3, ssm1, ssm2, ssm3, calib_mask):
+    """
+    r1, r2, r3       : roughness in t-1, t-2, t-3 (2D, DataArray o array)
+    ssm1, ssm2, ssm3 : SSM alle stesse date (per il flag "SSM al minimo" sulle sole date usate)
+    calib_mask       : True dove esiste bare2veg
+    Restituisce (r_used, ssm_min_used, source, summary): r_used e ssm_min_used float64 2D
+    (NaN dove non disponibili), source int16 con le etichette R_SRC_*, summary dict di conteggi.
+    """
+    arr = lambda x: np.asarray(getattr(x, "values", x), dtype=np.float64)
+    R1, R2, R3, S1, S2, S3 = map(arr, (r1, r2, r3, ssm1, ssm2, ssm3))
+    calib = np.asarray(calib_mask, dtype=bool)
+    ok = lambda r: calib & np.isfinite(r) & (r > 0)
+    v1, v2, v3 = ok(R1), ok(R2), ok(R3)
+
+    use12 = v1 & v2
+    use1  = v1 & ~v2
+    use2  = ~v1 & v2
+    use3  = ~v1 & ~v2 & v3
+
+    r_used = np.full(R1.shape, np.nan)
+    r_used[use12] = (R1[use12] + R2[use12]) / 2
+    r_used[use1]  = R1[use1]
+    r_used[use2]  = R2[use2]
+    r_used[use3]  = R3[use3]
+
+    with np.errstate(invalid="ignore"):
+        s12 = np.fmin(S1, S2)                      # min ignorando i NaN
+    ssm_min = np.full(R1.shape, np.nan)
+    ssm_min[use12] = s12[use12]
+    ssm_min[use1]  = S1[use1]
+    ssm_min[use2]  = S2[use2]
+    ssm_min[use3]  = S3[use3]
+
+    source = np.full(R1.shape, R_SRC_NODATA, dtype=np.int16)
+    source[calib] = R_SRC_NONE
+    source[use12] = R_SRC_MEAN12
+    source[use1]  = R_SRC_T1
+    source[use2]  = R_SRC_T2
+    source[use3]  = R_SRC_T3
+
+    summary = {name: int((source == code).sum()) for name, code in
+               [("media t-1,t-2", R_SRC_MEAN12), ("solo t-1", R_SRC_T1), ("solo t-2", R_SRC_T2),
+                ("t-3", R_SRC_T3), ("nessuna", R_SRC_NONE)]}
+    summary["calibrati"] = int(calib.sum())
+    return r_used, ssm_min, source, summary
+
+
+def extend_roughness(stack_vv, stack_alpha2, stack_vhvv, stack_ssm, bare2veg, need_mask,
+                     window_days=90, soglia_bare=None, lower_idx=None):
+    """
+    Ricerca estesa della roughness per i pixel in need_mask (nessuna R valida in t-1, t-2, t-3).
+    Per ogni pixel si scorre all'indietro da t-4 (indice bare2veg - 3) e si prende il PRIMO frame
+    (il più recente) con: VV e alpha2 validi (R = VV/alpha2 > 0), entro window_days giorni prima
+    del frame di bare2veg, nudo (VH/VV < soglia_bare, se data) e non prima di lower_idx (ciclo 2:
+    veg2bare del ciclo precedente). Stack non smoothati, già allineati (time, y, x).
+    Restituisce (r_ext, ssm_ext, giorni) 2D float (NaN dove non trovato).
+    """
+    b = np.asarray(getattr(bare2veg, "values", bare2veg), dtype=np.float64)
+    need = np.asarray(need_mask, dtype=bool) & np.isfinite(b) & (b != -9999)
+    shape = b.shape
+    r_ext = np.full(shape, np.nan); ssm_ext = np.full(shape, np.nan); giorni = np.full(shape, np.nan)
+    if not need.any():
+        return r_ext, ssm_ext, giorni
+    times = pd.DatetimeIndex(stack_vv.time.values)
+    rows, cols = np.nonzero(need)
+    bi = b[rows, cols].astype(int)
+    lo = None
+    if lower_idx is not None:
+        l = np.asarray(getattr(lower_idx, "values", lower_idx), dtype=np.float64)[rows, cols]
+        lo = np.where(np.isfinite(l) & (l != -9999), l, -1)
+    left = np.ones(rows.size, dtype=bool)
+    T = len(times)
+    for off in range(3, T):
+        k = bi - off
+        cand = left & (k >= 0)
+        if lo is not None:
+            cand &= k >= lo
+        if not cand.any():
+            if not (left & (bi - off >= 0)).any():
+                break
+            continue
+        for kk in np.unique(k[cand]):
+            sel = cand & (k == kk)
+            r, c = rows[sel], cols[sel]
+            days = (times[bi[sel]] - times[kk]).days.values
+            vv = np.asarray(stack_vv.isel(time=int(kk)).values)[r, c]
+            a2 = np.asarray(stack_alpha2.isel(time=int(kk)).values)[r, c]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                rr = vv / a2
+            good = np.isfinite(rr) & (rr > 0) & (days <= window_days)
+            if soglia_bare is not None:
+                q = np.asarray(stack_vhvv.isel(time=int(kk)).values)[r, c]
+                good &= np.isfinite(q) & (q < soglia_bare)
+            if good.any():
+                idx = np.where(sel)[0][good]
+                r_ext[rows[idx], cols[idx]] = rr[good]
+                giorni[rows[idx], cols[idx]] = days[good]
+                if stack_ssm is not None:
+                    ssm_ext[rows[idx], cols[idx]] = np.asarray(stack_ssm.isel(time=int(kk)).values)[rows[idx], cols[idx]]
+                left[idx] = False
+        if not left.any():
+            break
+    return r_ext, ssm_ext, giorni
+
+
+'''
 Flag di qualità della roughness (M1) - solo segnalazione: R e VWC non vengono modificati.
-La R usata resta la media di R(t-1) e R(t-2); la mappa indica i pixel in cui è sospetta.
+Calcolato sulla R effettivamente usata nel VWC (select_roughness) e sull'SSM delle date usate.
 '''
 # Etichette della mappa mappa_roughness_flags
 R_FLAG_OK             = 0       # R plausibile
 R_FLAG_OUTLIER        = 1       # R anomala rispetto alla scena (|z| robusto in log10 > z_thresh)
-R_FLAG_SSM_FLOOR      = 2       # SSM al minimo del prodotto in t-1 o t-2 (R derivata da SSM al minimo)
+R_FLAG_SSM_FLOOR      = 2       # SSM al minimo del prodotto in una delle date usate per R
 R_FLAG_OUTLIER_FLOOR  = 3       # entrambe le condizioni
-R_FLAG_INVALID        = 4       # R non calcolabile (NaN o <= 0): VWC non valutato
+R_FLAG_INVALID        = 4       # R non calcolabile (nessuna R valida in t-1, t-2, t-3): VWC non valutato
 R_FLAG_NODATA         = -9999   # pixel senza bare2veg
 
 
-def flag_roughness(r1, r2, ssm1, ssm2, calib_mask, ssm_floor=150, z_thresh=4.0):
+def flag_roughness(r_used, ssm_min_used, calib_mask, ssm_floor=150, z_thresh=4.0):
     """
-    r1, r2     : roughness in t-1 e t-2 (2D)
-    ssm1, ssm2 : SSM alle stesse date, nelle unità del prodotto (150 = 0.015)
-    calib_mask : True dove esiste bare2veg
+    r_used       : roughness usata nel VWC (2D, da select_roughness)
+    ssm_min_used : SSM minimo sulle date usate per r_used, nelle unità del prodotto (150 = 0.015)
+    calib_mask   : True dove esiste bare2veg
     Restituisce (flag, riepilogo): flag int16 con le etichette R_FLAG_*, riepilogo dict di conteggi.
     """
     arr = lambda x: np.asarray(getattr(x, "values", x), dtype=np.float64)
-    R1, R2, S1, S2 = arr(r1), arr(r2), arr(ssm1), arr(ssm2)
+    r_mean, S = arr(r_used), arr(ssm_min_used)
     calib = np.asarray(calib_mask, dtype=bool)
 
-    r_mean = (R1 + R2) / 2                      # stessa R usata nel calcolo del VWC
     valid = calib & np.isfinite(r_mean) & (r_mean > 0)
-    at_floor = calib & ((S1 <= ssm_floor) | (S2 <= ssm_floor))   # NaN -> False
+    at_floor = calib & (S <= ssm_floor)          # NaN -> False
 
     outlier = np.zeros(r_mean.shape, dtype=bool)
     if valid.sum() >= 10:
@@ -741,10 +863,14 @@ def run_dynamic_VWC_volume_smoothing_Taylor(stack_vv, stack_vh, df_inc, calib_t_
 
     map_inc = xr.open_dataset(df_inc['filepath'].iloc[0], engine="rasterio").band_data.isel(band=0)
 
+    # Smoothing temporale solo sulla polarizzazione usata dal modello di volume (con pol='VH' lo
+    # stack VV serve solo come griglia/coordinate e resta com'è in ingresso)
     if smooth_window > 1:
-        stack_vv = stack_vv.rolling(time=smooth_window, center=True, min_periods=1).mean()
-        stack_vh = stack_vh.rolling(time=smooth_window, center=True, min_periods=1).mean()
-        logging.info(f"Smoothing temporale applicato: finestra={smooth_window} frame (~{smooth_window*6} giorni)")
+        if pol.upper() == "VV":
+            stack_vv = stack_vv.rolling(time=smooth_window, center=True, min_periods=1).mean()
+        else:
+            stack_vh = stack_vh.rolling(time=smooth_window, center=True, min_periods=1).mean()
+        logging.info(f"Smoothing temporale su {pol.upper()}: finestra={smooth_window} frame (~{smooth_window*6} giorni)")
 
     # Allineamento mappe di riferimento
     start_VWC_map    = start_VWC_map.reindex_like(stack_vv, method="nearest")
