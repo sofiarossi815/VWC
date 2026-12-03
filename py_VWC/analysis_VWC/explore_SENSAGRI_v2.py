@@ -19,8 +19,8 @@ from rasterio.enums import Resampling
 from rasterio.features import rasterize
 import sqlite3
 import geopandas as gpd
-from .utils import *
-from .utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 from scipy.stats import pearsonr
 import matplotlib.dates as mdates
 
@@ -88,9 +88,13 @@ RONs = ['A146', 'D124']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 bpp_list = [0.1,0.12]
 
-TYPE = 'sm'
-V = 11
+TYPE = 'merged'
+V = 18
 version = f'_V{V}'
+
+# Colture escluse dai grafici di regressione SAR - in situ (restano nel file data_for_regression.xlsx,
+# con la colonna CROP presa dallo shapefile dei campi)
+EXCLUDE_CROPS = ['Chickpea', 'Olive', 'Vetch']
 
 ORBIT_S2 = "U"
 TRACK_S2 = "0"
@@ -154,6 +158,7 @@ for ANNO in ANNI:
 
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
             df_vv, df_vh, df_shape, df_raster, df_SSM, df_inc, df_text = get_filtered_data(DB_NAME, SITO, ANNO, M_INIZIO,M_FINE, ORBITA, TRACK, MASKED, SENS)
+            df_SSM = concat_and_dedup(df_prec = df_SSM)
             vh_stack = load_stack_from_df(df_vh, "VH")
             vv_stack = load_stack_from_df(df_vv, "VV")
             vhvv_stack = vh_stack/vv_stack
@@ -382,24 +387,33 @@ for ANNO in ANNI:
                 df_finale = pd.DataFrame(columns=['Original_Ref', 'date_vwc', 'VWC', 'date_biom', 'biom_value', 'days_difference'])
 
 
+            # Coltura di ogni campo (shapefile), per poter escludere colture dai grafici
+            crop_by_ref = dict(zip(crop_shape['Ref'].astype(str).str.strip().str.lower(), crop_shape['CROP']))
+            df_finale['CROP'] = df_finale['Original_Ref'].astype(str).str.strip().str.lower().map(crop_by_ref)
+            # Coppie salvate anche nella cartella con la versione (letta da explore_multicampaign_VWC):
+            # quella senza versione viene sovrascritta a ogni run
             df_finale.to_excel(f'{out_dir}/data_for_regression.xlsx', index=False)
+            df_finale.to_excel(f'{out_dir_VWC}/data_for_regression.xlsx', index=False)
             save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV.xlsx')
 
-            # ---- Calcolo la regressione ----
-            if len(df_finale) > 2:
+            # ---- Calcolo la regressione (senza le colture in EXCLUDE_CROPS) ----
+            df_plot = df_finale[~df_finale['CROP'].isin(EXCLUDE_CROPS)].copy()
+            if len(df_plot) < len(df_finale):
+                print(f"Esclusi dal grafico {len(df_finale) - len(df_plot)} punti di {EXCLUDE_CROPS}")
+            if len(df_plot) > 2:
                 fig_lin, ax_lin = plt.subplots(1, 1, figsize=[8, 8])
 
-                df_finale['VWC'] = pd.to_numeric(df_finale['VWC'], errors='coerce')
-                df_finale['biom_value'] = pd.to_numeric(df_finale['biom_value'], errors='coerce')
+                df_plot['VWC'] = pd.to_numeric(df_plot['VWC'], errors='coerce')
+                df_plot['biom_value'] = pd.to_numeric(df_plot['biom_value'], errors='coerce')
 
-                VWC_retr = df_finale['VWC'].values
-                VWC_inter = df_finale['biom_value'].values
+                VWC_retr = df_plot['VWC'].values
+                VWC_inter = df_plot['biom_value'].values
 
                 x, y, x_out, y_out, x_line, y_line, stats_text = calc_stats_std(
-                    df_finale['biom_value'].values,
-                    df_finale['VWC'].values)
+                    df_plot['biom_value'].values,
+                    df_plot['VWC'].values)
 
-                ax_lin.scatter(df_finale['biom_value'].values, df_finale['VWC'].values,
+                ax_lin.scatter(df_plot['biom_value'].values, df_plot['VWC'].values,
                                s=60, color='green', edgecolor='white', linewidth=0.6,
                                alpha=0.85, zorder=3)
 
@@ -438,7 +452,7 @@ for ANNO in ANNI:
                                 dpi=200, bbox_inches='tight')
                 plt.close(fig_lin)
             else:
-                print(f"Punti insufficienti per la regressione SAR-in situ ({len(df_finale)}) - bpp {bpp} {ORBITA}{TRACK}.")
+                print(f"Punti insufficienti per la regressione SAR-in situ ({len(df_plot)}) - bpp {bpp} {ORBITA}{TRACK}.")
 
             # ------------------------------------------------------------------
             # Regressione VWC ottico (interpolato) vs VWC SAR (S1), tutti i campi
@@ -546,6 +560,9 @@ for ANNO in ANNI:
                 df_finale_opt['VWC_opt'] = pd.to_numeric(df_finale_opt['VWC_opt'], errors='coerce')
                 df_finale_opt['biom_value'] = pd.to_numeric(df_finale_opt['biom_value'], errors='coerce')
                 df_finale_opt = df_finale_opt.dropna(subset=['VWC_opt', 'biom_value'])
+                # stesse colture escluse del grafico SAR - in situ
+                df_finale_opt = df_finale_opt[~df_finale_opt['Original_Ref'].astype(str).str.strip().str.lower()
+                                              .map(crop_by_ref).isin(EXCLUDE_CROPS)]
 
                 if len(df_finale_opt) > 2:
                     fig_lin_opt, ax_lin_opt = plt.subplots(1, 1, figsize=[8, 8])

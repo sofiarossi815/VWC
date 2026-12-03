@@ -150,6 +150,21 @@ Revisione _V17 (01/12/2026): modifiche successive al run _V16 (avviato il 01/12/
       merged resta NaN anche se l altro ciclo vale 0 (prima 0 = suolo nudo). Prova sui dati V16 D124
       2022 (SARAGRI, 27 coppie con l in situ): r 0.41 -> 0.68, RMSE 1.21 -> 0.81, bias -0.87 -> -0.45;
       campo 3: media 0.2-0.36 -> 1.0-1.8 (pixel calcolati, 6 su 30).
+      Selezione dei pixel (crop_mask): per ogni ciclo una mappa 2D, True dove il pixel è finito (0
+      compreso) in almeno una data del ciclo. Dato che apply_vegetation_period_mask mette NaN in tutte
+      le date dei pixel senza bare2veg e 0 prima del bare2veg e dal veg2bare, has_crop = pixel con
+      bare2veg nel ciclo; un suo NaN cade nel periodo vegetativo ed è un dato mancante (R assente, buco
+      VV non interpolato, inversione non valida), non assenza di coltura.
+      Regole per pixel e data, con entrambi i cicli presenti:
+        1. almeno un ciclo finito e != 0 -> quel valore (se entrambi: somma + conflitto nel log);
+        2. NaN in un ciclo con has_crop True -> NaN, anche se l altro ciclo vale 0;
+        3. altrimenti, se un ciclo vale 0 -> 0;
+        4. altrimenti NaN.
+      Esempi: c1=1.2, c2=0 -> 1.2; c1=NaN (has_crop1), c2=0 -> NaN; c1=NaN (no coltura), c2=0 -> 0;
+      c1=0, c2=0 -> 0; entrambi NaN senza coltura -> NaN.
+      Note: la maschera è per pixel e non per data (un NaN del ciclo con coltura vale come mancante in
+      tutte le date, ma se l altro ciclo ha un valore vince la regola 1); il conteggio "pixel con
+      coltura" nel log conta i pixel con bare2veg, non quelli con VWC > 0.
 - Output salvati come _V17.
 - Smoothing: per i run _V14 VV e alpha2 non erano smoothati in nessun passaggio; poi ripristinato S3
       (media mobile a 3 frame, SMOOTH_WINDOW, su VV e alpha2 per suolo attenuato, VWC iniziale e veg2bare;
@@ -170,6 +185,43 @@ Revisione _V17 (01/12/2026): modifiche successive al run _V16 (avviato il 01/12/
       Configurazione usata nei run V13-V15: BPP_VOL_RATIO = 1/3, B_VOLUME = 0.8 (V16: 1/6; V17: 1/5).
 - M4 (prestazioni): con gli stack in RAM ogni file è letto una sola volta (con gli stack lazy i
       rilevatori di transizione rileggevano i file, ~T²/2 letture invece di T). Risultati identici.
+
+Revisione _V18 (02/12/2026): regola att2vol con condizione sui valori di VH (output _V18).
+- Caso: frumento SENSAGRI D124 2018 (Frum_D18, Frum_F18, Frum_B18) con VWC 15-40 kg/m2. Nei pixel con
+      att2vol il suolo attenuato usa b = bpp * BPP_VOL_RATIO (1/5) in tutti i frame; nel frumento il suolo
+      attenuato dura mesi con forte attenuazione del VV (VV/alpha2 da -6 a -11 dB), quindi VWC ~5 volte
+      più alto (Frum_D18: 17-32 già prima dell att2vol). Nel frumento l att2vol nasce da un salto di VH di
+      +7/+10 dB in una sola data (8/5/2018, sui tre campi; scena +1 dB; coincide con un aumento della SSM),
+      dopo un calo del VH da -16 a -23 dB; nel pomodoro e nella barbabietola il VH sale gradualmente.
+- ATT2VOL_JUMP_MAX_DB = 5: la finestra att2vol (3 non volume + 3 volume, e ripiego) è scartata se
+      VH(t) - ultimo VH valido prima di t > 5 dB (t = primo frame di volume; VH lineare non smoothato,
+      stack_vh_curr); la ricerca continua sulle date successive. NaN non scarta.
+- ATT2VOL_NODATA_NOT_NONVOL = True: i frame con classe ScattClass diversa da 1 (0 nodata o mancante)
+      non contano come "non volume" prima di t (in V17 contava tutto ciò che non era classe 2: su
+      Frum_F18 77 pixel avevano att2vol sul 26/05/2018, data con classe nodata e VH mancante).
+- Simulazione sui campi di prova (script analysis_VWC/analysis_att2vol_rules.py, riproduce le mappe V17
+      al 100%): pixel con att2vol V17 -> V18: pomodoro 25 -> 25 (5 spostati di 1 frame), barbabietola ICOS
+      328 -> 326, frumento SENSAGRI 244 -> 122, frumento SARAGRI 17 -> 6. Frum_B18/Frum_D18 D124 2018 e
+      SARAGRI D124 2022: nessun att2vol; Frum_F18 83 -> 32, Frum_E18 37 -> 15 (att2vol a fine maggio o
+      giugno, dopo il salto: in quei pixel resta bpp_vol; VWC di suolo attenuato stimato ad aprile ~4.3
+      contro 8.4 in V17 e 2.1 in situ).
+- Varianti valutate e scartate: durata massima bare2veg -> att2vol (la barbabietola ICOS ha durate
+      simili al frumento, mediana 48 giorni); "ingresso brusco annulla gli att2vol successivi" (risolve
+      Frum_F18 ma toglie l att2vol al pomodoro ISAFORM D124 2022, 8 -> 3 pixel, dove il salto di +6 dB
+      coincide con una pioggia).
+- Flag (03/12/2026, solo segnalazione, nessun valore cambia; mappe per ciclo, indipendenti da bpp):
+      mappa_n_vol_senza_att2vol = n. frame del periodo vegetativo, fuori dalla fase di volume e con VV
+      misurato, con classe VH = 2 (mascherati da run_dynamic_masking: VWC NaN);
+      mappa_n_alpha2_mancante = n. frame nelle stesse condizioni con alpha2 NaN (SSM nodata: suolo
+      attenuato non calcolabile). Le due condizioni sono contate in modo indipendente.
+      Motivo: con la regola V18 il frumento SENSAGRI D124 2018 (Frum_B18, Frum_D18) non ha att2vol e
+      resta NaN dall 8/5 a metà giugno (spigatura-maturazione, in situ 2.2-2.6 kg/m2). VV e VH salgono
+      insieme di ~+5 dB (scena +1 dB) con VH/VV invariato: non è scattering di volume ma minore
+      attenuazione dei fusti; la SSM SMOSAR sui campi è 0 (nodata) dall 8/5 al 13/6.
+      Simulazione "suolo attenuato senza maschera di classe 2 nei pixel senza att2vol" (opzione 2):
+      statistiche in situ invariate (SARAGRI r 0.67, RMSE 0.82; SENSAGRI frumento r 0.55, RMSE 0.67 ->
+      0.66), perché alpha2 manca e, dove c è, il 33-55% dei valori aggiunti è negativo (VV sopra il
+      suolo nudo previsto). Scartata: nessuno dei due modelli descrive il frumento in quella fase.
 """
 import os
 import re
@@ -212,7 +264,7 @@ import traceback, gc, time
 
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
-SITO = "ApulianTav"
+SITO = "Cologne"
 
 SENS = 'S1'
 POL = 'VV'
@@ -227,6 +279,7 @@ if SITO == 'Cologne':
     RONs = [ 'D37', 'A88', 'D139']
     ANNI = [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023]
     ANNI = [2015, 2016, 2017, 2019]
+
     bpp_list = [ 0.1, 0.12, 0.14]
 
 if SITO == 'JDS':
@@ -240,7 +293,7 @@ if MASKED != 0:
     # VH/VV è calcolato dallo stack VV caricato con MASKED: deve essere quello non mascherato
     raise ValueError("MASKED deve essere 0: il rapporto VH/VV va calcolato da VV e VH non mascherati")
 
-version = '_V17'
+version = '_V18'
 M_INIZIO = 1
 M_FINE = 10     # (R8) definito una sola volta
 
@@ -254,6 +307,8 @@ SMOOTH_WINDOW     = 3               # frame, media mobile centrata su VV e alpha
 SMOOTH_WINDOW_VH  = 3               # frame, media mobile centrata sul VH del modello di volume
 ROUGH_EXT_WINDOW_DAYS = 90          # ricerca estesa della roughness: giorni massimi prima del bare2veg (None = disattivata)
 ATT2VOL_FALLBACK_NONVOL = 2         # ripiego att2vol: frame non volume minimi tra i 3 precedenti (None = nessun ripiego)
+ATT2VOL_JUMP_MAX_DB = 5.0           # (V18) salto massimo di VH (dB) al primo frame di volume rispetto all ultimo VH valido (None = nessun controllo)
+ATT2VOL_NODATA_NOT_NONVOL = True    # (V18) classe 0/mancante non conta come "non volume" nella finestra att2vol
 MIN_VOLUME_WINDOW = 3               # (S10) frame minimi tra att2vol e vol2att, usato in vol2att e nel merge
 BPP_VOL_RATIO     = 1/5             # b nei pixel con att2vol (suolo attenuato e VWC iniziale) = bpp * BPP_VOL_RATIO (V17; run V16: 1/6; fino a V15 1/3)
 B_VOLUME          = 0.8             # b del modello di volume VH (Taylor), fisso come in V10; None = bpp * BPP_VOL_RATIO
@@ -674,7 +729,9 @@ for ANNO_INIZIO in ANNI:
                 att2vol, att2vol_2, att2vol_3, att2vol_source = run_dynamic_att2vol_V2(
                     stack_vh_masked_curr, bare2veg=bare2veg,
                     min_frames_before=3, min_frames_after=3,
-                    fallback_min_nonvol=ATT2VOL_FALLBACK_NONVOL, return_source=True)
+                    fallback_min_nonvol=ATT2VOL_FALLBACK_NONVOL, return_source=True,
+                    stack_vh=stack_vh_curr, jump_max_db=ATT2VOL_JUMP_MAX_DB,
+                    nodata_not_nonvol=ATT2VOL_NODATA_NOT_NONVOL)
                 _report("INFO", f"att2vol {cycle_suffix}: regola standard {int((att2vol_source == 0).sum())} px, "
                                 f"ripiego {int((att2vol_source == 1).sum())} px")
 
@@ -830,6 +887,27 @@ for ANNO_INIZIO in ANNI:
                     vwc_stack_joined = xr.where(
                         in_volume_phase, vwc_stack_volume, vwc_stack_soil_att_masked
                     ).assign_coords(vwc_stack_soil_att_masked.coords).rename("VWC")
+
+                    # (V18, flag) solo segnalazione, i valori non cambiano: frame del periodo vegetativo
+                    # fuori dalla fase di volume, con VV misurato, in cui il suolo attenuato resta NaN
+                    # perché la classe VH è 2 (volume senza att2vol) o perché alpha2 manca (SSM nodata).
+                    # Non dipendono da bpp: calcolati e salvati una volta per ciclo.
+                    if bpp == bpp_list[0]:
+                        n_vol_noa2v, n_alpha2_nan, nv_frame, na_frame = count_soil_att_gaps(
+                            stack_vh_masked_curr, stack_alpha2_curr,
+                            vv_nodata.reindex_like(vwc_stack_joined, fill_value=False),
+                            in_volume_phase, bare2veg, veg2bare)
+                        times_f = vwc_stack_joined.time.values
+                        _report("INFO",
+                                f"Flag suolo attenuato NaN {cycle_suffix}: classe volume senza att2vol in "
+                                f"{int((n_vol_noa2v > 0).sum())} px, alpha2 mancante in "
+                                f"{int((n_alpha2_nan > 0).sum())} px. Date con più pixel (volume): " +
+                                (", ".join(f"{str(times_f[k])[:10]} ({int(nv_frame[k])})"
+                                           for k in np.argsort(nv_frame)[::-1][:5] if nv_frame[k]) or "nessuna"))
+                        save_map(xr.DataArray(n_vol_noa2v, coords=bare2veg.coords, dims=bare2veg.dims),
+                                 os.path.join(dir_rough, f"mappa_n_vol_senza_att2vol_{SITO}_{str(M_FINE)}_{cycle_suffix}.tif"))
+                        save_map(xr.DataArray(n_alpha2_nan, coords=bare2veg.coords, dims=bare2veg.dims),
+                                 os.path.join(dir_rough, f"mappa_n_alpha2_mancante_{SITO}_{str(M_FINE)}_{cycle_suffix}.tif"))
 
                     vwc_stack_joined_sen_mask = run_dynamic_masking_after_senescence(
                         stack_vv_curr, vwc_stack_joined, veg2bare)

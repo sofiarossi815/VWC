@@ -57,26 +57,25 @@ SITO = "Cologne"
 
 M_INIZIO = 1
 M_FINE = 12
-SENS = 'S1'
+SENS = 'SAO1'
 if SENS == 'S1':
     if SITO == 'ApulianTav':
         RONs = [ 'A146', 'D124', 'A44']
-        bpp_list = [0.12, 0.1]
-        ANNI = [2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025]
+        ANNI = [2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
         GRID_PATH = '/home/rossi/mnt/ocean/processings/processing_sites/shapefiles_sites/Italy_Apulia/apulian_tavoliere_grid_9km.shp'
     elif SITO == 'Cologne':
         RONs = [ 'D37', 'A88', 'D139', 'A15']
-        ANNI = [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+        ANNI = [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
         GRID_PATH = '/home/rossi/mnt/ocean/processings/processing_sites/shapefiles_sites/Germany_Cologne_Rur/germany_rur_grid_9km.shp'
 elif SENS == 'SAO1':
     if SITO == 'ApulianTav':
             RONs = ['AS4', 'AS3', 'DS4']
-            bpp_list = [0.12, 0.1]
-            ANNI = [2021, 2022, 2023, 2024, 2025]
+            ANNI = [2021, 2022, 2023, 2024, 2025, 2026]
+            GRID_PATH = '/home/rossi/mnt/ocean/processings/processing_sites/shapefiles_sites/Italy_Apulia/apulian_tavoliere_grid_9km.shp'
     elif SITO == 'Cologne':
         RONs = ['AS4', 'AS3', 'DS4', 'DS3']
-        RONs = [ 'DS3']
-        ANNI = [2021, 2022, 2023, 2024, 2025]
+        ANNI = [2021, 2022, 2023, 2024, 2025, 2026]
+        GRID_PATH = '/home/rossi/mnt/ocean/processings/processing_sites/shapefiles_sites/Germany_Cologne_Rur/germany_rur_grid_9km.shp'
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 TOL_DAYS = 0 if SENS == 'S1' else 6   # tolleranza temporale per l'accoppiamento NDVI-VH/VV
@@ -88,7 +87,7 @@ MAX_NAN_VHVV = 25      # % max di pixel VH/VV NaN per tenere una cella (in quell
 N_PLOT = 50000         # n° max di punti disegnati nei density plot (la regressione usa tutti i punti)
 INC_BINS = [27, 30, 33, 36, 39, 42, 45, 47]   # classi di angolo d'incidenza [°] per la regressione per range
 INC_PER_RON = True    # True: ripete l'analisi per angolo d'incidenza anche per ogni singola orbita
-VHVV_MASKED = 1       # VH/VV calcolato con VV non mascherata (0) o mascherata (1)
+VHVV_MASKED = 0       # VH/VV calcolato con VV non mascherata (0) o mascherata (1)
 TAG_MASK = f'_masked{VHVV_MASKED}'   # suffisso per tenere separati i risultati delle due versioni
 
 
@@ -245,7 +244,13 @@ for ANNO in ANNI:
             ndvi_stack = load_stack_from_df(df_ndvi_al, "NDVI")
             vhvv_stack = load_stack_from_df(df_vhvv_al, "VHVV", ref_path=ref_path)
             # Angolo di incidenza
-            inc_map = open_raster(df_inc['filepath'].iloc[0]) if not df_inc.empty else None
+            # riportato sulla griglia di riferimento come VH/VV (i file SAOCOM hanno un'estensione diversa)
+            if df_inc.empty:
+                print(f"[WARN] {ANNO} {RON}: nessuna mappa d'incidenza nel DB (S1_inc_clipped, orbit={ORBITA}, track={TRACK})")
+                inc_map = None
+            else:
+                df_inc_one = df_inc.iloc[[0]].assign(date=pd.Timestamp(ANNO, 1, 1))
+                inc_map = load_stack_from_df(df_inc_one, "INC", ref_path=ref_path)[0].values
 
             if ndvi_stack is None or vhvv_stack is None:
                 print(f"[SKIP] {ANNO} {RON}: stack non disponibile")
@@ -265,7 +270,8 @@ for ANNO in ANNI:
             # Angolo d'incidenza medio per cella (mappa in radianti -> gradi), uguale per tutte le date
             inc_deg = np.degrees(np.squeeze(np.asarray(inc_map, dtype=np.float64))) if inc_map is not None else None
             if inc_deg is None or inc_deg.shape != crop_raster.shape:
-                print(f"[WARN] {ANNO} {RON}: mappa d'incidenza mancante o su griglia diversa, INC = NaN")
+                print(f"[WARN] {ANNO} {RON}: mappa d'incidenza mancante o su griglia diversa "
+                      f"({None if inc_deg is None else inc_deg.shape} vs {crop_raster.shape}), INC = NaN")
                 inc_cell = {c: np.nan for c in cell_indices}
             else:
                 inc_cell = {c: cell_stats(inc_deg, idx)[0] for c, idx in cell_indices.items()}

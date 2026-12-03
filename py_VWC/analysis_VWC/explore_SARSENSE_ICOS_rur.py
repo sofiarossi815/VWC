@@ -189,7 +189,7 @@ def dedup_matches(df, date_col):
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
-ANNO = 2017
+ANNO = 2019
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -200,7 +200,7 @@ bpp_list = [0.12, 0.14]
 TYPE = 'merged'
 flag_field_scale = 1
 flag_field_scale_VWC = 1
-V = 16
+V = 18
 version = f'_V{V}'
 
 sel_crops = ['Winter cereals', 'Spring cereals']   # usato solo per il 2019
@@ -572,6 +572,9 @@ for RON in RONs:
             df_finale = pd.DataFrame(columns=COLS_REGR)
 
         df_finale.to_excel(f'{out_dir}/data_for_regression.xlsx')
+        # Copia nella cartella con la versione (letta da explore_multicampaign_VWC):
+        # quella senza versione viene sovrascritta a ogni run
+        df_finale.to_excel(f'{out_dir_VWC}/data_for_regression.xlsx')
         save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV.xlsx')
         all_regr[(bpp, RON)] = df_finale.copy()
 

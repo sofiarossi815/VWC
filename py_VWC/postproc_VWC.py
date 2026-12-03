@@ -9,8 +9,6 @@ if current_dir not in sys.path:
 import rasterio
 import matplotlib.pyplot as plt
 import numpy as np
-from scripts_VWC_2D.Halli import mv2alpha_Halli, alpha2mv_VV_Halli
-from scripts_VWC_2D.Dobson import mv2alpha_Dobs
 from scipy.ndimage import gaussian_filter
 from scipy.stats import linregress
 from scipy.signal import savgol_filter
@@ -21,8 +19,8 @@ import pandas as pd
 from rasterio.enums import Resampling
 import sqlite3
 import geopandas as gpd
-from utils import *
-from utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 from collections import defaultdict
 
 def get_stats(df_mean_VWC, filename):
@@ -48,7 +46,7 @@ def get_stats(df_mean_VWC, filename):
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
-ANNI = [ 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -56,14 +54,16 @@ POL = 'VV'
 
 if SITO == 'ApulianTav':
     RONs = [ 'A146', 'D124']
+    ANNI = [ 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
     bpp_list = [0.1]
 if SITO == 'Cologne':
     RONs = [ 'D37', 'A88', 'D139']
+    ANNI = [ 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
     bpp_list = [0.12]
 
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-V = 11
+V = 17
 version = f'_V{V}'
 TYPE = 'merged'
 
@@ -115,6 +115,10 @@ for ANNO in ANNI:
             print(bpp)
             df_VWC = get_VWC_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, ORBITA, TRACK, bpp, SENS, V, TYPE)
             print(df_VWC)
+            # Anno/traccia senza mappe registrate nel DB per questa versione: si salta
+            if df_VWC.empty:
+                print(f"[SKIP] Nessuna mappa VWC {TYPE} V{V} per {SITO} {RON} bpp={bpp} {ANNO}")
+                continue
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
 
             # Rimuovo i valori non fisici

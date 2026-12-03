@@ -30,7 +30,7 @@ plt.rcParams.update({
 # -------------- PARAMETERS ----------------
 ############################################
 SITO = 'ApulianTav'
-SENS = 'S1'
+SENS = 'SAO1'
 BASE = f'/home/rossi/VWC/{SITO}'
 OUT_DIR = f'{BASE}/confronto_soglie_{SENS}'
 

@@ -22,8 +22,8 @@ import seaborn as sns
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from scipy.stats import pearsonr, linregress
-from .utils import *
-from .utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 
 ############################################
 # -------------- FUNCTIONS -----------------
@@ -40,7 +40,10 @@ def load_regression(cfg, vcfg, anno, ron, bpp, sito):
     """Legge il file di coppie per una combinazione; x = VWC in situ, y = variabile SAR."""
     orbita, track = re.match(r"([a-zA-Z])(\d+)", ron).groups()
     root, source = cfg['campaign'](anno)
-    path = f"{root}/fieldscale_{anno}_{SENS}_{orbita}{track}_{bpp}/{vcfg['file']}"
+    # VWC: cartella con la versione (fieldscale_..._{bpp}_V18), scritta dagli script per anno;
+    # VH/VV: non dipende dalla versione, cartella senza versione
+    suffix = version if vcfg['per_bpp'] else ''
+    path = f"{root}/fieldscale_{anno}_{SENS}_{orbita}{track}_{bpp}{suffix}/{vcfg['file']}"
     if not os.path.exists(path):
         print(f"  mancante: {path}")
         return None
@@ -57,7 +60,29 @@ def load_regression(cfg, vcfg, anno, ron, bpp, sito):
     d['RON'] = ron
     d['bpp'] = bpp
     d['SOURCE'] = source
+
+    # Colture escluse (EXCLUDE_CROPS), dove lo shapefile dei campi indica la coltura
+    crops = cfg['crops'](anno) if cfg.get('crops') else None
+    if crops:
+        id_col = 'Original_Ref' if 'Original_Ref' in d.columns else 'Field_ID'
+        d['CROP'] = d[id_col].astype(str).str.strip().str.lower().map(crops)
+        excl = d['CROP'].isin(EXCLUDE_CROPS)
+        if excl.any():
+            print(f"  {sito} {anno} {ron} bpp {bpp}: esclusi {int(excl.sum())} punti di "
+                  f"{sorted(d.loc[excl, 'CROP'].unique())}")
+        d = d[~excl]
     return d
+
+
+_crop_cache = {}
+def sensagri_crops(anno):
+    """Ref del campo (minuscolo) -> coltura, dallo shapefile SENSAGRI dell'anno."""
+    if anno not in _crop_cache:
+        import geopandas as gpd
+        shp = gpd.read_file(f'/home/rossi/VWC/SENSAGRI/boundaries_{anno}/boundaries_{anno}.shp')
+        shp = shp[shp['Ref'].notna()]
+        _crop_cache[anno] = dict(zip(shp['Ref'].astype(str).str.strip().str.lower(), shp['CROP']))
+    return _crop_cache[anno]
 
 
 def load_site(sito, cfg, vcfg, bpp):
@@ -248,12 +273,12 @@ def plot_pooled(d, vcfg, hue_col, marker_col, title, out_path):
 ############################################
 # -------------- PARAMETERS ----------------
 ############################################
-SITO = 'ApulianTav'            # 'Cologne' oppure 'ApulianTav'
+SITO = 'Cologne'            # 'Cologne' oppure 'ApulianTav'
 VAR = 'VWC'                 # 'VWC' oppure 'VHVV'
 VHVV_DB = True              # solo per VAR='VHVV': True -> VH/VV in dB, False -> rapporto lineare
 
 SENS = 'S1'
-V = 11
+V = 18
 version = f'_V{V}'
 t_days = '5 days'           # solo per titoli/nomi file: deve coincidere con gli script per anno
 
@@ -271,8 +296,7 @@ SITES = {
         campaign=lambda anno: ("/home/rossi/VWC/SARSense", "SARSense") if anno == 2019
                               else ("/home/rossi/VWC/ICOS_field", "ICOS field"),
         exclude=[
-            (2015, 'A88'),
-            (2015, 'D139')
+
         ],
     ),
     'ApulianTav': dict(
@@ -281,11 +305,16 @@ SITES = {
         bpp=[0.1, 0.12],
         campaign=lambda anno: ("/home/rossi/VWC/SARAGRI", "SARAGRI") if anno == 2022
                               else ("/home/rossi/VWC/SENSAGRI", "SENSAGRI"),
+        # coltura di ogni campo (per EXCLUDE_CROPS): solo SENSAGRI, i campi SARAGRI sono tutti frumento
+        crops=lambda anno: sensagri_crops(anno) if anno in (2017, 2018) else None,
         exclude=[
-             (2022, 'D124')
+
         ],
     ),
 }
+
+# Colture escluse da tutti i grafici e dalle metriche (dove la coltura del campo è nota)
+EXCLUDE_CROPS = ['Chickpea', 'Olive', 'Vetch']
 
 # Configurazione per variabile
 VARS = {

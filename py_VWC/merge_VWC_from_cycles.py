@@ -32,7 +32,7 @@ import datetime
 
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
-SITO = "ApulianTav"
+SITO = "Cologne"
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -68,7 +68,7 @@ if SENS == 'SAO1':
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 
-version = '_V16'
+version = '_V18'
 
 '''
 Regole del merge (per ogni pixel e data, quando entrambi i cicli hanno la data):

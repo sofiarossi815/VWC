@@ -480,6 +480,37 @@ def interpolate_vwc_gaps(stack_vwc, gap_mask):
     out = xr.DataArray(vals, coords=stack_vwc.coords, dims=stack_vwc.dims, name=stack_vwc.name)
     return out, n_pix, n_frame
 
+
+def count_soil_att_gaps(stack_class, stack_alpha2, vv_nodata, in_volume_phase, bare2veg, veg2bare):
+    """
+    (V18, flag) Solo segnalazione: nessun valore viene modificato.
+    Conta, per pixel, i frame del periodo vegetativo (bare2veg < t < veg2bare, stessa convenzione di
+    apply_vegetation_period_mask) fuori dalla fase di volume e con VV misurato in cui il VWC di suolo
+    attenuato resta NaN:
+      - n_vol: classe VH = 2 (volume) -> frame mascherato da run_dynamic_masking. Nei pixel senza
+               att2vol (es. frumento tra spigatura e maturazione, att2vol scartato dalla regola V18)
+               il periodo resta senza VWC.
+      - n_a2:  alpha2 (smoothato) NaN, cioè SSM nodata -> suolo attenuato non calcolabile.
+    Le due condizioni sono contate in modo indipendente (un frame può contare in entrambe).
+    Tutti gli stack devono avere lo stesso asse temporale (quello di stack_vv_curr).
+    Restituisce (n_vol, n_a2) come array 2D int16 e i conteggi per frame (n_vol_frame, n_a2_frame).
+    """
+    cls = np.asarray(stack_class.transpose("time", ...).values)
+    a2 = np.asarray(stack_alpha2.transpose("time", ...).values)
+    vv_ok = ~np.asarray(vv_nodata.transpose("time", ...).values, dtype=bool)
+    in_vol = np.asarray(in_volume_phase.transpose("time", ...).values, dtype=bool)
+    b2v = np.asarray(bare2veg.values, dtype=np.float64)
+    v2b = np.asarray(veg2bare.values, dtype=np.float64)
+    b2v_ok = np.isfinite(b2v) & (b2v != -9999)
+    v2b_ok = np.isfinite(v2b) & (v2b != -9999)
+    tt = np.arange(cls.shape[0])[:, None, None]
+    veg = b2v_ok[None] & (tt > b2v[None]) & ~(v2b_ok[None] & (tt >= v2b[None]))
+    base = veg & ~in_vol & vv_ok
+    vol = base & (cls == 2)
+    a2_nan = base & ~np.isfinite(a2)
+    return (vol.sum(axis=0).astype(np.int16), a2_nan.sum(axis=0).astype(np.int16),
+            vol.sum(axis=(1, 2)), a2_nan.sum(axis=(1, 2)))
+
 '''
 Funzione per effettuare il mascheramento dinamico dei pixel prima di veg2bare e dopo  att
 '''
@@ -523,8 +554,27 @@ def run_dynamic_masking_test_bpp(stack_vv, stack2mask, bare2veg_map, att2vol_map
 Funzione ottenuta spacchettando run_dynamic_atten_volume_V3() per ottenere solo la data del passaggio ATT -> VOL
 imponendo anche un limite sulla fase di crescita iniziale
 '''
+def _vh_jump_ok(stack_vh, jump_max_db):
+    """Generatore (V18): per t = 0..T-1 restituisce la maschera 2D True dove il salto
+    VH(t) - ultimo VH valido prima di t <= jump_max_db (in dB). NaN (VH mancante a t o nessun VH
+    precedente) -> True, cioè il frame non viene scartato. Memoria: un frame alla volta."""
+    last = None
+    for t in range(len(stack_vh.time)):
+        v = stack_vh.isel(time=t).values.astype(np.float32)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            v_db = np.where(v > 0, 10 * np.log10(v), np.nan).astype(np.float32)
+        if last is None:
+            ok = np.ones(v_db.shape, dtype=bool)
+            last = np.full(v_db.shape, np.nan, dtype=np.float32)
+        else:
+            ok = ~((v_db - last) > jump_max_db)
+        yield ok
+        last = np.where(np.isfinite(v_db), v_db, last)
+
+
 def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, min_frames_after=3,
-                           fallback_min_nonvol=None, return_source=False):
+                           fallback_min_nonvol=None, return_source=False,
+                           stack_vh=None, jump_max_db=None, nodata_not_nonvol=False):
     """
     att->vol: min_frames_before frame NON volume seguiti da min_frames_after frame di volume, dopo bare2veg.
     fallback_min_nonvol (es. 2): seconda passata SOLO sui pixel rimasti senza att->vol, in cui basta che
@@ -532,9 +582,24 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
         frame isolato classificato come volume poco prima dell'inizio vero). Gli att->vol trovati dalla
         regola standard non vengono modificati. None = nessun ripiego (comportamento precedente).
     return_source=True: restituisce anche la mappa della regola usata (0 standard, 1 ripiego, -9999 nessuno).
+    (V18) stack_vh + jump_max_db: la finestra con primo frame di volume t è scartata se
+        VH(t) - ultimo VH valido prima di t > jump_max_db dB (VH lineare, non smoothato; NaN non scarta).
+        La ricerca prosegue sulle date successive. Nel frumento l'ingresso in volume è un salto di
+        +7/+10 dB in una data (spigatura e/o pioggia), nel pomodoro e nella barbabietola una salita graduale.
+    (V18) nodata_not_nonvol=True: i frame con classe diversa da 1 (0 nodata o NaN) non contano come
+        "non volume" nella finestra prima di t (prima contava tutto ciò che non era classe 2).
+        Lo stato "volume" resta classe == 2.
     """
 
     is_vol, not_vol = _vol_states(stack_vh_masked)
+    if nodata_not_nonvol:
+        not_vol = stack_vh_masked == 1
+    use_jump = stack_vh is not None and jump_max_db is not None
+    if use_jump:
+        if len(stack_vh.time) != len(stack_vh_masked.time) or \
+                not np.array_equal(stack_vh.time.values, stack_vh_masked.time.values):
+            stack_vh = stack_vh.reindex(time=stack_vh_masked.time)
+        logging.info(f"att->vol: finestre scartate se il salto di VH supera {jump_max_db} dB")
     calib_t_map = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t2_map  = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
     calib_t3_map  = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
@@ -553,6 +618,18 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
 
     logging.info("Individuazione transizione att->vol...")
 
+    def _jump_masks():
+        """(V18) maschere del salto di VH allineate a t, a partire da t = min_frames_before."""
+        gen = _vh_jump_ok(stack_vh, jump_max_db)
+        for _ in range(min_frames_before):
+            next(gen)
+        return gen
+
+    def _as_da(arr):
+        return xr.DataArray(arr, coords=calib_t_map.coords, dims=calib_t_map.dims)
+
+    n_jump_rejected = np.zeros(calib_t_map.shape, dtype=bool)
+    jumps = _jump_masks() if use_jump else None
     for t in range(min_frames_before, len(stack_vh_masked.time) - min_frames_after + 1):
 
         # min_frames_before frame NON volume (t-min_frames_before ... t-1)
@@ -573,6 +650,11 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
             )
             mask_today = mask_today & valid_timing
 
+        if use_jump:
+            jump_ok = _as_da(next(jumps))
+            n_jump_rejected |= (mask_today & ~jump_ok).values
+            mask_today = mask_today & jump_ok
+
         if mask_today.any():
             calib_t_map = calib_t_map.where(~mask_today, t-1)
             calib_t2_map  = calib_t2_map.where(~mask_today, t-2)
@@ -585,12 +667,17 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
     # Ripiego: seconda passata solo sui pixel senza att->vol dalla regola standard
     if fallback_min_nonvol is not None:
         logging.info(f"Ripiego att->vol: almeno {fallback_min_nonvol} su {min_frames_before} frame non volume prima...")
+        jumps = _jump_masks() if use_jump else None
         for t in range(min_frames_before, len(stack_vh_masked.time) - min_frames_after + 1):
             n_nonvol = sum(not_vol.isel(time=t - k).astype(np.int8) for k in range(1, min_frames_before + 1))
             after_ok = _window_ok(t, [(k, is_vol) for k in range(0, min_frames_after)])
             mask_today = (n_nonvol >= fallback_min_nonvol) & after_ok & calib_t_map.isnull()
             if bare2veg is not None:
                 mask_today = mask_today & (t > bare2veg_da) & bare2veg_da.notnull()
+            if use_jump:
+                jump_ok = _as_da(next(jumps))
+                n_jump_rejected |= (mask_today & ~jump_ok).values
+                mask_today = mask_today & jump_ok
             if mask_today.any():
                 calib_t_map = calib_t_map.where(~mask_today, t-1)
                 calib_t2_map  = calib_t2_map.where(~mask_today, t-2)
@@ -600,6 +687,10 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
                      f"{int((source == 1).sum())} aggiunti dal ripiego")
 
     # Diagnostica
+    if use_jump:
+        logging.info(f"att->vol: {int(n_jump_rejected.sum())} pixel con almeno una finestra scartata per salto "
+                     f"di VH > {jump_max_db} dB, di cui {int((n_jump_rejected & np.isfinite(calib_t_map.values)).sum())} "
+                     f"con att->vol trovato in una data successiva")
     n_detected = np.sum(np.isfinite(calib_t_map.values))
     logging.info(f"att->vol: {n_detected} pixel rilevati.")
     if n_detected > 0:

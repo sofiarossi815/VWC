@@ -91,7 +91,7 @@ RONs = [ 'A146', 'D124', 'A44']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 bpp_list = [0.1, 0.12]
 TYPE = 'merged'
-V = 16
+V = 18
 version = f'_V{V}'
 
 ORBIT_S2 = "U"
