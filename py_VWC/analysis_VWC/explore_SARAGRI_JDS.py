@@ -1,10 +1,11 @@
 import os
 import re
 import sys
-# Aggiunge la cartella radice del progetto al path
+# Aggiunge la radice del progetto (/home/rossi/VWC) al path per importare il pacchetto py_VWC
 current_dir = os.path.dirname(os.path.abspath(__file__))
-if current_dir not in sys.path:
-    sys.path.append(current_dir)
+root_dir = os.path.dirname(os.path.dirname(current_dir))
+if root_dir not in sys.path:
+    sys.path.append(root_dir)
 import rasterio
 import matplotlib.pyplot as plt
 import numpy as np
@@ -20,8 +21,8 @@ from rasterio.features import rasterize
 import sqlite3
 import geopandas as gpd
 import glob
-from utils import *
-from utils_analysis import *
+from py_VWC.utils.utils import *
+from py_VWC.utils.utils_analysis import *
 from scipy.stats import pearsonr
 from scipy.stats import t
 import seaborn as sns
@@ -83,15 +84,15 @@ DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "JDS"
 ANNI = [2021, 2022, 2023, 2024]
-M_INIZIO = 3    # finestra stagionale (mesi inclusi) usata per correlazioni, match e grafici
+M_INIZIO = 1    # finestra stagionale (mesi inclusi) usata per correlazioni, match e grafici
 M_FINE = 9
 SENS = 'S1'
 POL = 'VV'
 RONs = [ 'A117', 'D95']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-bpp_list = [0.1, 0.12]
-TYPE = 'merged'
-V = 11
+bpp_list = [0.1]              # in V18 per JDS c'è solo bpp 0.1
+TYPE = 'merged'               # 'merged' (100 m) oppure '250m_sm_avg' (output di analysis_VWC_tempAp_debug)
+V = 18
 version = f'_V{V}'
 
 ORBIT_S2 = "U"
@@ -107,14 +108,24 @@ VWC_PLOT_COL = 'VWC_kg_m2' # usata nei grafici delle serie temporali (verificare
 FS = 20
 FW = 'bold'
 FIELD_IDS = None
-# --- Confronto SSM in situ / SSM stimata / VWC in situ (solo un campo) ---
-FIELD_SSM = 1                  # RASTER_ID del campo che contiene la stazione
-SSM_STATION = 'CREA_DW_29'     # stazione in situ (file {SSM_STATION}.csv)
-SSM_PATH = f"/home/rossi/VWC/JDS/{SSM_STATION}.csv"   # <-- verificare il percorso
+# --- Confronto SSM in situ / VWC in situ (solo il campo con la stazione) ---
+# Per JDS non c'è (per ora) una stazione: SSM_STATION = None disattiva il grafico.
+# Il file deve avere le colonne Datetime e SM_mean.
+FIELD_SSM = None               # RASTER_ID del campo che contiene la stazione
+SSM_STATION = None             # es. 'NOME_STAZIONE' (file {SSM_STATION}.csv in SSM_DIR)
+SSM_DIR = "/home/rossi/VWC/JDS"
 SSM_INSITU_SCALE = 1.0         # es. 0.01 se SM_mean è in % vol.
 
-# Orario (UTC) di acquisizione: le date SAR non hanno l'ora
-ACQ_TIME = {'A146': pd.Timedelta(hours=17), 'D124': pd.Timedelta(hours=5)}
+in_situ_SSM = None
+if SSM_STATION is not None:
+    _p = os.path.join(SSM_DIR, f'{SSM_STATION}.csv')
+    if os.path.exists(_p):
+        in_situ_SSM = pd.read_csv(_p)
+        in_situ_SSM['Datetime'] = pd.to_datetime(in_situ_SSM['Datetime'], errors='coerce')
+        in_situ_SSM['SM_mean'] = pd.to_numeric(in_situ_SSM['SM_mean'], errors='coerce') * SSM_INSITU_SCALE
+        in_situ_SSM = in_situ_SSM.dropna(subset=['Datetime', 'SM_mean']).sort_values('Datetime')
+    else:
+        print(f"ATTENZIONE: file SSM in situ non trovato ({_p}): grafico SSM disattivato")
 
 ############################################
 # ----------------- INPUTS -----------------
@@ -163,8 +174,16 @@ for ANNO in ANNI:
             df_nan_VWC = pd.DataFrame()
 
 
+            pix_list = []      # purezza dei pixel (solo griglie più grossolane della mappa colture)
             for crop in crops:
                 crop_for_filenames = crop.replace(" ", "_")
+                f_vwc = f"{in_dir_VWC}/VWC_{crop_for_filenames}_bpp_{bpp}_{TYPE}_mean_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx"
+                if not os.path.exists(f_vwc):
+                    print(f"[{ANNO} {RON} bpp {bpp}] manca il VWC per campo di {crop}: {f_vwc}")
+                    continue
+                f_pix = f"{in_dir_VWC}/VWC_{crop_for_filenames}_bpp_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx"
+                if os.path.exists(f_pix):
+                    pix_list.append(pd.read_excel(f_pix))
 
                 df_mean_VWC_c = pd.read_excel(f"{in_dir_VWC}/VWC_{crop_for_filenames}_bpp_{bpp}_{TYPE}_mean_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
                 df_stds_VWC_c = pd.read_excel(f"{in_dir_VWC}/VWC_{crop_for_filenames}_bpp_{bpp}_{TYPE}_stds_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
@@ -211,6 +230,9 @@ for ANNO in ANNI:
                 #df_mean_VWC_opt = pd.read_excel(f"{out_dir_vwc_opt}/VWC_opt_mean_fieldscale_{ANNO}_{ORBIT_S2}{TRACK_S2}.xlsx")
 
 
+            if df_mean_VWC.empty:
+                print(f"[{ANNO} {RON} bpp {bpp}] nessun VWC {TYPE} V{V} per i campi con ESU: salto")
+                continue
             df_pixels = df_mean_VV[['RASTER_ID', 'n_pixels']].drop_duplicates(subset='RASTER_ID').copy()
 
             dataframes = {
@@ -340,8 +362,8 @@ for ANNO in ANNI:
 
             df_corr_results = pd.DataFrame(risultati_ssm)
             df_avanzato = pd.DataFrame(risultati_avanzati)
-            df_avanzato.to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}.xlsx', index=False)
-            df_corr_results.to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}.xlsx', index=False)
+            df_avanzato.to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
+            df_corr_results.to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
 
 
 
@@ -430,7 +452,11 @@ for ANNO in ANNI:
                             .reset_index(drop=True))
             out_dir_regr = out_dir
             os.makedirs(out_dir_regr, exist_ok=True)
-            df_regr.to_excel(f'{out_dir_regr}/data_for_regression.xlsx', index=False)
+            # Purezza dei pixel del campo sulla griglia del VWC (solo informativa; a 100 m vale 1)
+            _pix = pd.concat(pix_list, ignore_index=True).drop_duplicates('id') if pix_list else None
+            if _pix is not None:
+                df_regr = add_purity(df_regr, 'Field_ID', _pix)
+            df_regr.to_excel(f'{out_dir_regr}/data_for_regression_{TYPE}.xlsx', index=False)
             save_vhvv_regression(lista_vhvv, f'{out_dir_regr}/data_for_regression_VHVV.xlsx')
             print(f"{ORBITA}{TRACK} bpp {bpp}: {len(df_regr)} coppie SAR-in situ entro {t_days}")
 
@@ -519,7 +545,7 @@ for ANNO in ANNI:
                     plt.setp(ax_lin.get_xticklabels(), ha='right', fontweight=FW)
                     if ax_lin.get_legend_handles_labels()[0]:
                         ax_lin.legend(prop={'weight': FW, 'size': 20})
-                    fig_lin.savefig(f'{out_fig}/regress_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}.png')
+                    fig_lin.savefig(f'{out_fig}/regress_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}_{TYPE}.png')
                     plt.close(fig_lin)
                 else:
                     print(f"Campo {id_current}: coppie in situ/SAR insufficienti per la regressione ({valid_reg.sum()}).")
@@ -596,7 +622,7 @@ for ANNO in ANNI:
                 plt.setp(ax_bar2.get_xticklabels(), rotation=45, ha='right', fontsize=FS, fontweight=FW)
                 plt.setp(ax_bar1.get_yticklabels(), ha='right', fontsize=FS, fontweight=FW)
                 plt.setp(ax_bar2.get_yticklabels(), ha='right', fontsize=FS, fontweight=FW)
-                fig_bar.savefig(f'{out_fig}/invalid_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}.png')
+                fig_bar.savefig(f'{out_fig}/invalid_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}_{TYPE}.png')
                 plt.close(fig_bar)
 
 
@@ -630,7 +656,7 @@ for ANNO in ANNI:
                 l4, = ax2_twin.plot(date_axis_datetime, df_mean_SSM[date_cols_filtered_sorted].iloc[i].values/10000,
                                     color='orange', marker='x', linestyle='--', linewidth = 3, label='SSM')
 
-                axr2.set_ylabel('alpha2', color='blue',fontsize=FS, fontweight=FW)
+                axr2.set_yticks([])   # alpha2 disattivato: l'asse sinistro resta vuoto
                 ax2_twin.set_ylabel('SSM [m³/m³]', color='orange',fontsize=FS, fontweight=FW, labelpad=40)
 
                 # --- GESTIONE GRAFICA DELL'ASSE TIMELINE ---
@@ -653,7 +679,7 @@ for ANNO in ANNI:
                 fig.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK} - {ANNO}', fontsize=FS, fontweight=FW)
                 fig.subplots_adjust(top=0.82, right=0.6, left=0.1, bottom=0.18)
                 #plt.show()
-                fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}.png')
+                fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}_{TYPE}.png')
                 plt.close(fig)
 
 
@@ -704,7 +730,7 @@ for ANNO in ANNI:
                     fontsize=FS, fontweight=FW, y=0.97)
                 fig_vwc.subplots_adjust(top=0.88, bottom=0.22, left=0.1, right=0.97)
 
-                fig_vwc.savefig(f'{out_fig}/vwc_insitu_vs_estim_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}.png',
+                fig_vwc.savefig(f'{out_fig}/vwc_insitu_vs_estim_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}_{TYPE}.png',
                     dpi=200, bbox_inches='tight')
                 plt.close(fig_vwc)
 
@@ -715,7 +741,7 @@ for ANNO in ANNI:
                 # SSM in situ (stazione) sull'asse destro, VWC in situ sul sinistro
                 # Solo per il campo che contiene la stazione (FIELD_SSM)
                 # ------------------------------------------------------------------
-                if pd.to_numeric(id_current, errors='coerce') == FIELD_SSM:
+                if in_situ_SSM is not None and pd.to_numeric(id_current, errors='coerce') == FIELD_SSM:
                     # Finestra temporale: periodo delle date SAR usate
                     t0 = date_axis_datetime.min() - tolleranza_giorni
                     t1 = date_axis_datetime.max() + pd.Timedelta(days=1)
@@ -785,7 +811,7 @@ for ANNO in ANNI:
                 plt.setp(ax_lin.get_xticklabels(), ha='right', fontweight=FW)
                 if ax_lin.get_legend_handles_labels()[0]:
                     ax_lin.legend(prop={'weight': FW, 'size': 20})
-                fig_lin.savefig(f'{out_fig}/regress_VHVV_VWC_allfields_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}.png')
+                fig_lin.savefig(f'{out_fig}/regress_VHVV_VWC_allfields_bpp_{bpp}_{ORBITA}{TRACK}_{ANNO}_{TYPE}.png')
                 plt.close(fig_lin)
             else:
                 print(f"Punti insufficienti ({ok_all.sum()}) per la regressione VH/VV - VWC {ANNO} {ORBITA}{TRACK}")

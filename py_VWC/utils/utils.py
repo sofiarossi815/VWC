@@ -51,6 +51,168 @@ def open_raster(raster_path):
         raster[raster == nodata] = np.nan
     return raster
 
+
+_CROP_GRID_CACHE = {}   # (raster campi, griglia) -> (indici sulla griglia, purezza): stesso risultato per ogni RON/bpp
+
+
+def _purity_block(fine, coarse, ids, f_tr, c_tr, f_crs, c_crs):
+    """
+    Purezza vettoriale quando la griglia grossa è un multiplo intero k della fine con la stessa origine
+    (250 m = 3x3 a 100 m) e nessuna rotazione: per ogni pixel grosso, quota dei sottopixel interni al raster
+    fine uguali al suo indice. Equivale a Resampling.average dell'indicatore del campo (bordi compresi:
+    la media è sui soli sottopixel presenti). Ritorna None se le griglie non sono allineate a blocchi.
+    """
+    if c_crs != f_crs or f_tr.b != 0 or f_tr.d != 0 or c_tr.b != 0 or c_tr.d != 0:
+        return None
+    kx, ky = c_tr.a / f_tr.a, c_tr.e / f_tr.e
+    k = int(round(kx))
+    if k < 1 or abs(kx - k) > 1e-6 or abs(ky - k) > 1e-6:
+        return None
+    ox, oy = (c_tr.c - f_tr.c) / f_tr.a, (c_tr.f - f_tr.f) / f_tr.e
+    if abs(ox) > 1e-6 or abs(oy) > 1e-6:
+        return None
+    H, W = coarse.shape
+    pad = np.zeros((H * k, W * k), np.int32)
+    inside = np.zeros((H * k, W * k), bool)
+    h, w = min(fine.shape[0], H * k), min(fine.shape[1], W * k)
+    pad[:h, :w] = fine[:h, :w]
+    inside[:h, :w] = True
+    blocks = pad.reshape(H, k, W, k)
+    same = (blocks == coarse[:, None, :, None]).sum(axis=(1, 3))
+    n_in = inside.reshape(H, k, W, k).sum(axis=(1, 3))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        frac = np.where(n_in > 0, same / n_in, np.nan)
+    sel = coarse > 0
+    d = pd.DataFrame({'id': coarse[sel], 'frac': frac[sel]})
+    g = d.groupby('id')['frac'].agg(['size', 'mean', 'min'])
+    n_fine = pd.Series(np.bincount(fine.ravel()) if fine.size else [], dtype='int64')
+    info = pd.DataFrame({'id': ids})
+    info['n_pixels_fine'] = info['id'].map(n_fine).fillna(0).astype(int)
+    info['n_pixels'] = info['id'].map(g['size']).fillna(0).astype(int)
+    info['purezza_media'] = info['id'].map(g['mean']).astype(float)
+    info['purezza_min'] = info['id'].map(g['min']).astype(float)
+    return info
+
+
+def crop_raster_to_grid(crop_raster_path, ref_path):
+    """
+    Porta il raster degli indici dei campi sulla griglia di ref_path (es. VWC a 250 m)
+    con nearest neighbour. Sulla griglia 250 m (passo 3 volte quello a 100 m, stessa origine)
+    ogni pixel grosso prende l'indice del suo sottopixel centrale.
+    Se le griglie coincidono il raster è restituito com'è (come open_raster).
+
+    Ritorna: (raster con NaN fuori dai campi, DataFrame per campo con
+              id, n_pixels_fine, n_pixels, purezza_media, purezza_min)
+    purezza = quota dei sottopixel del pixel grosso che appartengono al campo
+              (1 = pixel tutto dentro il campo; a 100 m vale sempre 1).
+    """
+    from rasterio.warp import reproject
+    with rasterio.open(crop_raster_path) as src:
+        fine = src.read(1).astype('float32')
+        f_tr, f_crs, nodata = src.transform, src.crs, src.nodata
+    if nodata is not None:
+        fine[fine == nodata] = np.nan
+    fine = np.where(np.isfinite(fine), fine, 0).astype(np.int32)
+    with rasterio.open(ref_path) as ref:
+        c_tr, c_crs, c_shape = ref.transform, ref.crs, (ref.height, ref.width)
+
+    ids = np.unique(fine)
+    ids = ids[ids != 0]
+    if c_shape == fine.shape and c_tr.almost_equals(f_tr) and c_crs == f_crs:
+        n = [int((fine == i).sum()) for i in ids]
+        info = pd.DataFrame({'id': ids, 'n_pixels_fine': n, 'n_pixels': n,
+                             'purezza_media': 1.0, 'purezza_min': 1.0})
+        return np.where(fine == 0, np.nan, fine).astype('float32'), info
+
+    key = (os.path.abspath(crop_raster_path), tuple(c_tr), c_shape, str(c_crs))
+    if key in _CROP_GRID_CACHE:
+        coarse_out, info = _CROP_GRID_CACHE[key]
+        return coarse_out.copy(), info.copy()
+
+    coarse = np.zeros(c_shape, np.int32)
+    reproject(fine, coarse, src_transform=f_tr, src_crs=f_crs, dst_transform=c_tr, dst_crs=c_crs,
+              resampling=Resampling.nearest, src_nodata=0, dst_nodata=0)
+
+    info = _purity_block(fine, coarse, ids, f_tr, c_tr, f_crs, c_crs)
+    if info is not None:
+        persi = info.loc[info['n_pixels'] == 0, 'id'].tolist()
+        print(f"Indici dei campi ricampionati (nearest) su {c_shape}: {len(ids) - len(persi)}/{len(ids)} campi "
+              f"con almeno un pixel, purezza media {info['purezza_media'].mean():.2f}"
+              + (f"; senza pixel {len(persi)} campi (es. {persi[:10]})" if persi else ""))
+        coarse_out = np.where(coarse == 0, np.nan, coarse).astype('float32')
+        _CROP_GRID_CACHE[key] = (coarse_out, info)
+        return coarse_out.copy(), info.copy()
+
+    # Griglie non allineate a blocchi interi: calcolo campo per campo (lento con molti campi)
+    rows = []
+    for i in ids:
+        sel = coarse == i
+        frac = np.zeros(c_shape, np.float32)
+        if sel.any():
+            # quota del pixel grosso occupata dal campo i (media dell'indicatore sui sottopixel)
+            reproject((fine == i).astype(np.float32), frac, src_transform=f_tr, src_crs=f_crs,
+                      dst_transform=c_tr, dst_crs=c_crs, resampling=Resampling.average)
+        rows.append({'id': i, 'n_pixels_fine': int((fine == i).sum()), 'n_pixels': int(sel.sum()),
+                     'purezza_media': float(frac[sel].mean()) if sel.any() else np.nan,
+                     'purezza_min': float(frac[sel].min()) if sel.any() else np.nan})
+    info = pd.DataFrame(rows)
+    persi = info.loc[info['n_pixels'] == 0, 'id'].tolist()
+    print(f"Indici dei campi ricampionati (nearest) su {c_shape}: {len(ids) - len(persi)}/{len(ids)} campi "
+          f"con almeno un pixel, purezza media {info['purezza_media'].mean():.2f}"
+          + (f"; senza pixel {len(persi)} campi (es. {persi[:10]})" if persi else ""))
+    return np.where(coarse == 0, np.nan, coarse).astype('float32'), info
+
+def add_purity(df, key_col, pix, key_to_id=None):
+    """
+    Aggiunge a df (coppie SAR - in situ per campo) la purezza dei pixel del campo sulla griglia
+    del VWC (file _pixels_ di crop_raster_to_grid o del poligono): colonne purezza_media,
+    purezza_min e n_pixels_grid. key_to_id porta la chiave del campo di df (es. Field_ID, Ref)
+    all'id del raster dei campi; se None la chiave è già l'id. Solo informativo: nessun filtro.
+    """
+    out = df.copy()
+    cols = ['purezza_media', 'purezza_min', 'n_pixels_grid']
+    if pix is None or out.empty or key_col not in out.columns:
+        for c in cols:
+            out[c] = np.nan
+        return out
+    p = pix.copy()
+    p['id'] = pd.to_numeric(p['id'], errors='coerce')
+    p = p.rename(columns={'n_pixels': 'n_pixels_grid'}).set_index('id')
+    key = out[key_col].astype(str).str.strip().str.lower()
+    if key_to_id is not None:
+        m = {str(k).strip().lower(): v for k, v in key_to_id.items()}
+        ids = pd.to_numeric(key.map(m), errors='coerce')
+    else:
+        ids = pd.to_numeric(key, errors='coerce')
+    for c in cols:
+        out[c] = ids.map(p[c]) if c in p.columns else np.nan
+    n_miss = int(out['purezza_media'].isna().sum())
+    if n_miss:
+        print(f"  [purezza] {n_miss}/{len(out)} coppie senza purezza (campo non trovato sulla griglia)")
+    return out
+
+def stack_to_vwc_grid(stack, ref_path, valid_th=3):
+    """
+    Porta uno stack a 100 m (es. CWC da S2) sulla griglia del VWC SAR in ref_path.
+    Se le griglie coincidono lo restituisce com'è. Se ref è un multiplo intero con la stessa
+    origine (250m_sm_avg = 3x3) usa la stessa media a blocchi del SAR (downsampling_stack:
+    media dei sottopixel validi, NaN se meno di valid_th validi).
+    Ritorna (stack, aggregato: bool).
+    """
+    with rasterio.open(ref_path) as ref:
+        r_tr, r_shape = ref.transform, (ref.height, ref.width)
+    s_tr = stack.rio.transform()
+    f = r_tr.a / s_tr.a
+    if abs(f - 1) < 1e-6:
+        return stack, False
+    fi = int(round(f))
+    if abs(f - fi) > 1e-6 or not (np.isclose(r_tr.c, s_tr.c) and np.isclose(r_tr.f, s_tr.f)):
+        raise ValueError(f"Griglia di {ref_path} non multipla intera di quella dello stack: aggregazione non prevista")
+    mean, _ = downsampling_stack(stack, down_fact=fi, valist_th=valid_th)
+    if tuple(mean.shape[-2:]) != r_shape:
+        raise ValueError(f"Stack aggregato {mean.shape[-2:]} diverso dalla griglia del VWC {r_shape}")
+    return mean, True
+
 '''
 Funzione per la deduplicazione e l'eventuale join tra dataframe
 '''
@@ -86,6 +248,12 @@ def load_stack_from_df(df, name="Stack", chunks="auto", ref_path=None, required=
         return None
 
     df = df.copy()
+    # stesso file registrato più volte nel DB: si tiene una sola riga (dati identici)
+    n_dupf = int(df['filepath'].duplicated().sum()) if 'filepath' in df.columns else 0
+    if n_dupf:
+        logging.warning(f"{name}: {n_dupf} righe del DB con filepath ripetuto, tenuta una sola riga per file")
+        print(f"ATTENZIONE {name}: {n_dupf} righe del DB con filepath ripetuto (registrazione doppia), tenuta una per file")
+        df = df.drop_duplicates('filepath')
     df['date'] = pd.to_datetime(df['date'], errors='coerce')
 
     n_nat = df['date'].isna().sum()
@@ -435,22 +603,32 @@ def load_field_indices(path):
 '''
 Funzione di estrazione dei valori a scala di campo (ottimizzata)
 '''
-def get_field_scale_info_fast(field_indices, pixel_counts_dict, crop_shape, stack, out_dir, param, ANNO, ORBITA, TRACK):
+def get_field_scale_info_fast(field_indices, pixel_counts_dict, crop_shape, stack, out_dir, param, ANNO, ORBITA, TRACK,
+                              vwc_max=10, vwc_filter=True):
+    """
+    Medie/std/mode per campo e data, conteggi NaN e non validi (negativi, infiniti).
+    Solo per i parametri VWC ('VWC' nel nome):
+      vwc_max    soglia [kg/m2]; i pixel sopra soglia sono contati per campo e data nel file
+                 {param}_overmax_fieldscale_... (sempre, anche se non filtrati).
+      vwc_filter True (default, comportamento storico): i pixel > vwc_max sono esclusi da media,
+                 std e mode; False: restano nelle statistiche.
+    """
 
-    results = {'mean': [], 'std': [], 'nan': [], 'invalid': [], 'mode':[]}
+    results = {'mean': [], 'std': [], 'nan': [], 'invalid': [], 'mode':[], 'overmax': []}
+    is_vwc = 'VWC' in param
     dates = [pd.to_datetime(t).strftime('%Y%m%d') for t in stack.time.values]
 
     # 2. Iterazione sullo stack temporale
     for t in range(len(stack.time)):
         curr_raster = stack.isel(time=t).values
-        d_means, d_stds, d_nan, d_inv, d_modes = [], [], [], [], []
+        d_means, d_stds, d_nan, d_inv, d_modes, d_over = [], [], [], [], [], []
 
         for id_ in crop_shape['RASTER_ID']:
             idx = field_indices.get(id_)
 
             # Se il campo non esiste nel raster, appendiamo NaN e saltiamo
             if idx is None:
-                for l in [d_means, d_stds, d_nan, d_inv, d_modes]: l.append(np.nan)
+                for l in [d_means, d_stds, d_nan, d_inv, d_modes, d_over]: l.append(np.nan)
                 continue
 
             field_vals = curr_raster[idx]
@@ -463,8 +641,13 @@ def get_field_scale_info_fast(field_indices, pixel_counts_dict, crop_shape, stac
 
             valid_mask = ~(is_nan | is_invalid)
 
-            if 'VWC' in param:
-                valid_mask = valid_mask & (field_vals <= 10)
+            if is_vwc and vwc_max is not None:
+                over = valid_mask & (field_vals > vwc_max)
+                d_over.append(int(over.sum()))
+                if vwc_filter:
+                    valid_mask = valid_mask & ~over
+            else:
+                d_over.append(np.nan)
 
 
             pos_field_vals = field_vals[valid_mask]
@@ -486,6 +669,7 @@ def get_field_scale_info_fast(field_indices, pixel_counts_dict, crop_shape, stac
         results['nan'].append(d_nan)
         results['invalid'].append(d_inv)
         results['mode'].append(d_modes)
+        results['overmax'].append(d_over)
 
     # 3. Creazione colonna pixel e finalizzazione DataFrame
     # Usiamo il map per associare i conteggi pre-calcolati a ogni riga di crop_shape
@@ -509,6 +693,8 @@ def get_field_scale_info_fast(field_indices, pixel_counts_dict, crop_shape, stac
         'invalid': finalize_df(results['invalid'], base_info, total_pixels_series),
         'mode': finalize_df(results['mode'], base_info, total_pixels_series)
     }
+    if is_vwc and vwc_max is not None:
+        dfs['overmax'] = finalize_df(results['overmax'], base_info, total_pixels_series)
 
     for key, df in dfs.items():
         filename = f'{out_dir}/{param}_{key}_fieldscale_{str(ANNO)}_{ORBITA}{str(TRACK)}.xlsx'
@@ -1020,6 +1206,10 @@ def calc_stats_std(x, y):
     y = y[maschera_valida]
     empty_arr = np.array([])
     if len(x) < 2:
+        return empty_arr, empty_arr, empty_arr, empty_arr, empty_arr, empty_arr, ""
+    if np.unique(x).size < 2:
+        # tutti gli x uguali (es. una sola misura in situ): regressione non definita
+        print(f"calc_stats_std: {len(x)} punti con x tutti uguali ({x[0]:.3f}), regressione non calcolata")
         return empty_arr, empty_arr, empty_arr, empty_arr, empty_arr, empty_arr, ""
 
     # 1. First pass: Simple Linear Regression to identify outliers

@@ -610,8 +610,11 @@ def interpolate_vwc_dates(df_target, df_source, id_col='RASTER_ID'):
     date_cols_source = [c for c in df_source.columns if str(c).isdigit() and len(str(c)) == 8]
 
     # Conversione in timestamp
-    x_target = pd.to_datetime(date_cols_target).view('int64') // 10**9
-    x_source = pd.to_datetime(date_cols_source).view('int64') // 10**9
+    # secondi dal 1970, indipendenti dalla risoluzione interna di pandas (in pandas 3 .view('int64')
+    # restituisce microsecondi per le date lette da stringa)
+    epoch = pd.Timestamp("1970-01-01")
+    x_target = ((pd.to_datetime(date_cols_target) - epoch) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
+    x_source = ((pd.to_datetime(date_cols_source) - epoch) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
 
     # Allineamento degli indici
     df_target_idx = df_target.set_index(id_col)
@@ -858,7 +861,12 @@ def density_plot_regression_no_outliers(x_raw, y_raw, xlabel, ylabel, title, out
 
         # --- Point density (KDE) ---
         xy = np.vstack([x, y])
-        point_density = gaussian_kde(xy)(xy)
+        try:
+            point_density = gaussian_kde(xy)(xy)
+        except np.linalg.LinAlgError:
+            # punti allineati o tutti uguali (es. x o y costanti): densità non stimabile, colore uniforme
+            print("  [density] KDE non stimabile (dati degeneri): colore uniforme")
+            point_density = np.ones(xy.shape[1])
         sort_idx = np.argsort(point_density)
         x_sorted, y_sorted, dens_sorted = x[sort_idx], y[sort_idx], point_density[sort_idx]
 
@@ -1026,7 +1034,7 @@ def summarize_field_correlations(df_corr, r_threshold=R_THRESHOLD, p_threshold=P
     return pd.DataFrame([summary]), good
 
 def regression_by_date(merged_df, x_col, y_col, xlabel, ylabel, out_dir, out_prefix,
-                        min_points=3, n_bins=20, title_prefix='VWC S1 vs Ottico'):
+                        min_points=3, n_bins=20, title_prefix='VWC S1 vs CWC S2'):
     """
     Esegue una density_plot_regression separata per ciascuna data di acquisizione,
     confrontando tutti i campi disponibili in quella data.
@@ -1061,7 +1069,7 @@ def regression_by_date(merged_df, x_col, y_col, xlabel, ylabel, out_dir, out_pre
 
 def plot_correlation_map(gdf_shape, df_corr, id_col='RASTER_ID', r_col='r', p_col='p_value',
                           p_threshold=P_THRESHOLD,
-                          title='Distribuzione spaziale correlazione VWC S1 vs Ottico',
+                          title='Distribuzione spaziale correlazione VWC S1 vs CWC S2',
                           out_path=None, cmap='RdYlGn'):
     """
     Colora i poligoni dei campi in base a |r| (0=nessuna correlazione, 1=correlazione

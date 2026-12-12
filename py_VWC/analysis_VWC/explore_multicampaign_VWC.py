@@ -103,8 +103,8 @@ def metrics(d, label, one_to_one):
     """Metriche su tutti i punti (outlier inclusi). RMSE/bias solo se x e y hanno le stesse unità."""
     x, y = d['x'].values, d['y'].values
     n = len(x)
-    if n < 3:
-        return dict(group=label, n=n)
+    if n < 3 or np.unique(x).size < 2:
+        return dict(group=label, n=n)   # regressione non definita (pochi punti o x tutti uguali)
     r, p = pearsonr(x, y)
     lr = linregress(x, y)
     out = dict(group=label, n=n, r=r, r2=r**2, p=p, slope=lr.slope, intercept=lr.intercept,
@@ -113,6 +113,54 @@ def metrics(d, label, one_to_one):
         diff = y - x
         out.update(rmse=np.sqrt(np.mean(diff**2)), bias=np.mean(diff), ubrmse=np.sqrt(np.sqrt(np.mean(diff**2))**2 - np.mean(diff)**2))
     return out
+
+
+def purity_sensitivity(d, groups, one_to_one):
+    """
+    Metriche ricalcolate tenendo solo i campi con purezza (PURITY_COL) >= soglia, per ogni soglia
+    in PURITY_THRESHOLDS. Analisi di sensibilità: i dati salvati e i grafici principali non cambiano.
+    groups: lista di (etichetta, maschera booleana su d). Soglia 0 = tutti i punti (anche senza purezza).
+    """
+    if PURITY_COL not in d.columns:
+        print(f"  [purezza] colonna {PURITY_COL} assente: rigenerare i file con gli script explore")
+        return pd.DataFrame()
+    pur = pd.to_numeric(d[PURITY_COL], errors='coerce')
+    rows = []
+    for label, mask in groups:
+        n_tot = int(mask.sum())
+        for th in PURITY_THRESHOLDS:
+            sel = mask & ((pur >= th) | (th == 0))
+            r = metrics(d[sel], label, one_to_one)
+            r.update(soglia=th, n_tot=n_tot, quota=(int(sel.sum()) / n_tot) if n_tot else np.nan,
+                     n_campi=d.loc[sel, [c for c in ('SITO', 'Field_ID', 'Original_Ref') if c in d.columns]]
+                     .apply(lambda r: '|'.join(map(str, r)), axis=1).nunique() if sel.any() else 0)
+            rows.append(r)
+    out = pd.DataFrame(rows)
+    return out[['group', 'soglia', 'n', 'n_tot', 'quota', 'n_campi'] + [c for c in out.columns if c not in
+                ('group', 'soglia', 'n', 'n_tot', 'quota', 'n_campi')]]
+
+
+def plot_purity(ps, title, out_path, one_to_one):
+    """n, r, RMSE e bias in funzione della soglia di purezza, una linea per gruppo."""
+    if ps.empty:
+        return
+    keys = ['n', 'r'] + (['rmse', 'bias'] if one_to_one else ['slope'])
+    labels = {'n': 'n pairs', 'r': 'R', 'rmse': f'RMSE [{UNIT}]', 'bias': f'bias [{UNIT}]', 'slope': 'slope'}
+    fig, axs = plt.subplots(1, len(keys), figsize=(5.5 * len(keys), 5.5))
+    for k, ax in zip(keys, axs):
+        for g, dg in ps.groupby('group', sort=False):
+            ax.plot(dg['soglia'], dg[k], marker='o', lw=2, ms=8, label=g)
+        ax.set_xlabel(f'min. {PURITY_COL}', fontsize=FS - 4, fontweight=FW)
+        ax.set_title(labels[k], fontsize=FS - 2, fontweight=FW)
+        ax.tick_params(labelsize=FS - 6)
+        if k == 'bias':
+            ax.axhline(0, color='gray', lw=1)
+    axs[-1].legend(loc='upper left', bbox_to_anchor=(1.02, 1), prop={'size': FS - 6, 'weight': FW})
+    fig.suptitle(title, fontsize=FS - 2, fontweight=FW)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=200, bbox_inches='tight')
+    plt.close(fig)
+    print(f"  salvato: {os.path.basename(out_path)}")
 
 
 def color_map(col, values):
@@ -198,7 +246,7 @@ def plot_pooled(d, vcfg, hue_col, marker_col, title, out_path):
     # Limiti: contengono tutti i punti e la retta (testo e legenda sono fuori dagli assi)
     if vcfg['one_to_one']:
         # Stesse unità sui due assi: limiti uguali, oltre il massimo dei due assi
-        gmax = max(d['x'].max(), d['y'].max(), np.max(x_line), np.max(y_line))
+        gmax = max([d['x'].max(), d['y'].max()] + ([np.max(x_line), np.max(y_line)] if len(x_line) else []))
         gmax = min(gmax, VWC_MAX)
         x_lo, x_hi = -0.2, gmax + 0.5
         y_lo, y_hi = -0.1, gmax + 0.5
@@ -273,12 +321,17 @@ def plot_pooled(d, vcfg, hue_col, marker_col, title, out_path):
 ############################################
 # -------------- PARAMETERS ----------------
 ############################################
-SITO = 'Cologne'            # 'Cologne' oppure 'ApulianTav'
+import sys
+SITO = sys.argv[1] if len(sys.argv) > 1 else 'ApulianTav'   # 'Cologne', 'ApulianTav' o 'JDS' (anche da riga di comando)
 VAR = 'VWC'                 # 'VWC' oppure 'VHVV'
 VHVV_DB = True              # solo per VAR='VHVV': True -> VH/VV in dB, False -> rapporto lineare
 
 SENS = 'S1'
 V = 18
+TYPE = '250m_sm_avg'              # tipo di VWC degli script per anno: 'merged' oppure '250m_sm_avg'
+_cli_type = [a.split('=', 1)[1] for a in sys.argv[2:] if a.startswith('TYPE=')]
+if _cli_type:
+    TYPE = _cli_type[0]            # es. python explore_multicampaign_VWC.py JDS TYPE=merged
 version = f'_V{V}'
 t_days = '5 days'           # solo per titoli/nomi file: deve coincidere con gli script per anno
 
@@ -291,22 +344,33 @@ t_days = '5 days'           # solo per titoli/nomi file: deve coincidere con gli
 SITES = {
     'Cologne': dict(
         anni=[2015, 2016, 2019, 2023],
-        rons=['D37', 'A88', 'D139'],
+        rons=['D37', 'A88', 'D139', 'A15'],
         bpp=[0.1, 0.12, 0.14],
         campaign=lambda anno: ("/home/rossi/VWC/SARSense", "SARSense") if anno == 2019
                               else ("/home/rossi/VWC/ICOS_field", "ICOS field"),
         exclude=[
-
+                 (2016, 'A15')
         ],
     ),
     'ApulianTav': dict(
         anni=[2017, 2018, 2022],
-        rons=['A146', 'D124'],
+        rons=['A146', 'D124', 'A44'],
         bpp=[0.1, 0.12],
         campaign=lambda anno: ("/home/rossi/VWC/SARAGRI", "SARAGRI") if anno == 2022
                               else ("/home/rossi/VWC/SENSAGRI", "SENSAGRI"),
         # coltura di ogni campo (per EXCLUDE_CROPS): solo SENSAGRI, i campi SARAGRI sono tutti frumento
         crops=lambda anno: sensagri_crops(anno) if anno in (2017, 2018) else None,
+        exclude=[
+
+        ],
+    ),
+    'JDS': dict(
+        anni=[2021, 2022, 2023, 2024],
+        rons=['A117', 'D95'],
+        bpp=[0.1],
+        campaign=lambda anno: ("/home/rossi/VWC/JDS", "JDS"),
+        vwc_max=7,                 # mais fino a ~6.5 kg/m² in situ: assi più ampi (VWC_MAX di default = 4)
+        # la coltura è già nella colonna CROP di data_for_regression (da explore_SARAGRI_JDS)
         exclude=[
 
         ],
@@ -318,7 +382,7 @@ EXCLUDE_CROPS = ['Chickpea', 'Olive', 'Vetch']
 
 # Configurazione per variabile
 VARS = {
-    'VWC': dict(file='data_for_regression.xlsx', ycol='VWC',
+    'VWC': dict(file=f'data_for_regression_{TYPE}.xlsx', ycol='VWC',
                 ylabel='retrieved VWC [kg/m²]', one_to_one=True, per_bpp=True),
     'VHVV': dict(file='data_for_regression_VHVV.xlsx', ycol='VHVV_dB' if VHVV_DB else 'VHVV',
                  ylabel='VH/VV [dB]' if VHVV_DB else 'VH/VV [ratio]', one_to_one=False, per_bpp=False,
@@ -327,20 +391,32 @@ VARS = {
 
 # Colorazione del grafico unificato: 'ANNO' oppure 'SOURCE' (campagna in situ)
 HUE_ALL = 'ANNO'
+# Etichetta del tipo di VWC nei nomi dei file (VH/VV non dipende dal tipo)
+TL = f'_{TYPE}' if VAR == 'VWC' else ''
 
 # Grafico con tutti i siti insieme (punto 4)
 COMBINE_SITES = True
-SITES_ALL = list(SITES)     # siti da unire
+SITES_ALL = ['Cologne', 'ApulianTav']     # siti da unire (JDS non incluso per ora)
 HUE_SITES = 'SITO'          # colorazione: 'SITO', 'ANNO' oppure 'SOURCE' (simbolo sempre per RON)
-SITE_COLORS = {'Cologne': 'tab:blue', 'ApulianTav': 'tab:red'}
+SITE_COLORS = {'Cologne': 'tab:blue', 'ApulianTav': 'tab:red', 'JDS': 'tab:green'}
 # Etichette dei siti in legenda (il nome interno resta invariato per percorsi, file e tabelle)
-SITE_LABELS = {'Cologne': 'Rur', 'ApulianTav': 'Apulian\nTavoliere'}
+SITE_LABELS = {'Cologne': 'Rur', 'ApulianTav': 'Apulian\nTavoliere', 'JDS': 'JDS'}
 # bpp da usare per ciascun sito (calibrato sulle colture locali), solo per VAR='VWC'.
 # Ogni dizionario della lista produce un grafico; i valori devono essere tra i bpp del sito in SITES.
 BPP_SITES = [
     {'Cologne': 0.12, 'ApulianTav': 0.1},
 ]
 OUT_FIG_SITES = f"/home/rossi/VWC/combined_figures_allsites{version}"
+
+# Sensibilità alla purezza dei pixel a 250 m (quota del pixel dentro il campo, media sui pixel del campo).
+# Solo analisi: metriche ricalcolate per soglia in un foglio/grafico a parte, i dati non vengono filtrati.
+PURITY_COL = 'purezza_media'
+PURITY_THRESHOLDS = [0, 0.25, 0.5, 0.6, 0.75, 0.9]
+
+# Scatter per coltura (tutti gli anni): uno con tutti i punti colorati per coltura e uno per ogni coltura
+# (colore = anno, simbolo = RON). Solo se i dati hanno la colonna CROP.
+CROP_PLOTS = True
+MIN_PTS_CROP = 3            # punti minimi per il grafico della singola coltura
 
 # Unità di misura del VWC (assi e riquadro statistiche)
 UNIT = 'kg/m²'
@@ -359,8 +435,8 @@ FS = 20
 FS_TICK = 24                # font delle etichette dei tick
 FW = 'bold'
 COLORS = {'D37': 'tab:blue', 'A88': 'tab:red', 'D139': 'tab:green',
-          'A146': 'tab:purple', 'D124': 'tab:orange'}
-MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A146': 'D', 'D124': 'v'}
+          'A146': 'tab:purple', 'D124': 'tab:orange', 'A117': 'tab:cyan', 'D95': 'tab:brown', 'A44': 'tab:olive', 'A15': 'tab:pink'}
+MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A146': 'D', 'D124': 'v', 'A117': 'P', 'D95': 'X', 'A44': '<', 'A15': '>'}
 MARKER_LIST = ['o', 's', '^', 'D', 'v', 'P', 'X', '*']
 
 ############################################
@@ -374,6 +450,7 @@ if LEGEND_POS not in ('right', 'bottom'):
     raise ValueError(f"LEGEND_POS '{LEGEND_POS}' non valido. Valori ammessi: 'right', 'bottom'")
 cfg = SITES[SITO]
 vcfg = VARS[VAR]
+VWC_MAX = cfg.get('vwc_max', VWC_MAX)   # limite assi specifico del sito, se definito
 
 os.makedirs(OUT_FIG, exist_ok=True)
 sns.set_theme(style="whitegrid")
@@ -402,7 +479,7 @@ for bpp in bpp_loop:
         src = d_anno['SOURCE'].iloc[0]
         ok = plot_pooled(d_anno, vcfg, 'RON', 'RON',
                          f'{SITO} - {VAR} - {tit_bpp}- {camp} - {", ".join(rons_in)} - {t_days} - {anno} ({src})',
-                         f'{OUT_FIG}/regress_{VAR}_{SITO}_{anno}_{"_".join(rons_in)}_{tag_bpp}_{t_days}.png')
+                         f'{OUT_FIG}/regress_{VAR}_{SITO}_{anno}_{"_".join(rons_in)}_{tag_bpp}_{t_days}{TL}.png')
         if ok:
             summary.append(metrics(d_anno, f'{camp} - {anno} - all RON', vcfg['one_to_one']))
         for ron, d_ron in d_anno.groupby('RON'):
@@ -413,16 +490,44 @@ for bpp in bpp_loop:
     camp_all = ", ".join(dict.fromkeys(cfg['campaign'](a)[1] for a in anni_in))
     plot_pooled(ALL, vcfg, HUE_ALL, 'RON',
                 f'{SITO} - {VAR} - {tit_bpp} {camp_all} - ({", ".join(map(str, anni_in))}) - {t_days}',
-                f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_{"_".join(map(str, anni_in))}_{tag_bpp}_{t_days}.png')
+                f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_{"_".join(map(str, anni_in))}_{tag_bpp}_{t_days}{TL}.png')
     summary.append(metrics(ALL, 'ALL', vcfg['one_to_one']))
     for ron, d_ron in ALL.groupby('RON'):
         summary.append(metrics(d_ron, f'all years - {ron}', vcfg['one_to_one']))
     for src, d_src in ALL.groupby('SOURCE'):
         summary.append(metrics(d_src, f'source {src}', vcfg['one_to_one']))
 
+    # 2b. Per coltura, tutti gli anni: un grafico colorato per coltura e uno per ogni coltura
+    if CROP_PLOTS and 'CROP' in ALL.columns and ALL['CROP'].notna().any():
+        DC = ALL.copy()
+        DC['CROP'] = DC['CROP'].fillna('n.d.').astype(str)
+        plot_pooled(DC, vcfg, 'CROP', 'RON',
+                    f'{SITO} - {VAR} - {tit_bpp} {camp_all} - by crop - ({", ".join(map(str, anni_in))}) - {t_days}',
+                    f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_bycrop_{tag_bpp}_{t_days}{TL}.png')
+        for crop, d_c in DC.groupby('CROP'):
+            summary.append(metrics(d_c, f'crop {crop} - all years', vcfg['one_to_one']))
+            if len(d_c) < MIN_PTS_CROP:
+                print(f"  {crop}: {len(d_c)} punti, grafico non prodotto (metriche in tabella)")
+                continue
+            anni_c = sorted(d_c['ANNO'].unique())
+            plot_pooled(d_c, vcfg, 'ANNO', 'RON',
+                        f'{SITO} - {VAR} - {tit_bpp} {crop} - ({", ".join(map(str, anni_c))}) - {t_days}',
+                        f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_crop_{crop.replace(" ", "_")}_{tag_bpp}_{t_days}{TL}.png')
+
+    # Sensibilità alla purezza (solo VWC a griglia più grossolana della mappa campi)
+    ps = pd.DataFrame()
+    if VAR == 'VWC' and TYPE != 'merged':
+        grp = [('ALL', pd.Series(True, index=ALL.index))]
+        grp += [(f'source {src}', ALL['SOURCE'] == src) for src in ALL['SOURCE'].unique()]
+        ps = purity_sensitivity(ALL, grp, vcfg['one_to_one'])
+        plot_purity(ps, f'{SITO} - {VAR} {TYPE} - {tit_bpp}sensitivity to pixel purity',
+                    f'{OUT_FIG}/purity_{VAR}_{SITO}_allyears_{tag_bpp}_{t_days}{TL}.png', vcfg['one_to_one'])
+
     # 3. Dati e metriche
-    with pd.ExcelWriter(f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_{tag_bpp}_{t_days}.xlsx') as xw:
+    with pd.ExcelWriter(f'{OUT_FIG}/regress_{VAR}_{SITO}_allyears_{tag_bpp}_{t_days}{TL}.xlsx') as xw:
         pd.DataFrame(summary).to_excel(xw, sheet_name='metrics', index=False)
+        if not ps.empty:
+            ps.to_excel(xw, sheet_name='purezza', index=False)
         ALL.to_excel(xw, sheet_name='data', index=False)
         pd.DataFrame(cfg['exclude'], columns=['ANNO', 'RON']).to_excel(xw, sheet_name='excluded', index=False)
 
@@ -462,7 +567,7 @@ if COMBINE_SITES:
 
         plot_pooled(ALLS, vcfg, HUE_SITES, 'RON',
                     f'{" + ".join(sites_in)} - {VAR} - {tit_bpp}all years - {t_days}',
-                    f'{OUT_FIG_SITES}/regress_{VAR}_{tag_sites}_allyears_{tag_bpp}_{t_days}.png')
+                    f'{OUT_FIG_SITES}/regress_{VAR}_{tag_sites}_allyears_{tag_bpp}_{t_days}{TL}.png')
 
         summary = [metrics(ALLS, 'ALL sites', vcfg['one_to_one'])]
         for s, d_s in ALLS.groupby('SITO'):
@@ -472,9 +577,21 @@ if COMBINE_SITES:
         for src, d_src in ALLS.groupby('SOURCE'):
             summary.append(metrics(d_src, f'source {src}', vcfg['one_to_one']))
 
+        ps = pd.DataFrame()
+        if VAR == 'VWC' and TYPE != 'merged':
+            grp = [('ALL sites', pd.Series(True, index=ALLS.index))]
+            grp += [(s, ALLS['SITO'] == s) for s in sites_in]
+            grp += [(f'source {src}', ALLS['SOURCE'] == src) for src in ALLS['SOURCE'].unique()]
+            ps = purity_sensitivity(ALLS, grp, vcfg['one_to_one'])
+            plot_purity(ps, f'{" + ".join(sites_in)} - {VAR} {TYPE} - {tit_bpp}sensitivity to pixel purity',
+                        f'{OUT_FIG_SITES}/purity_{VAR}_{tag_sites}_allyears_{tag_bpp}_{t_days}{TL}.png',
+                        vcfg['one_to_one'])
+
         excl = pd.DataFrame([(s, a, r) for s in SITES_ALL for a, r in SITES[s]['exclude']],
                             columns=['SITO', 'ANNO', 'RON'])
-        with pd.ExcelWriter(f'{OUT_FIG_SITES}/regress_{VAR}_{tag_sites}_allyears_{tag_bpp}_{t_days}.xlsx') as xw:
+        with pd.ExcelWriter(f'{OUT_FIG_SITES}/regress_{VAR}_{tag_sites}_allyears_{tag_bpp}_{t_days}{TL}.xlsx') as xw:
             pd.DataFrame(summary).to_excel(xw, sheet_name='metrics', index=False)
+            if not ps.empty:
+                ps.to_excel(xw, sheet_name='purezza', index=False)
             ALLS.to_excel(xw, sheet_name='data', index=False)
             excl.to_excel(xw, sheet_name='excluded', index=False)

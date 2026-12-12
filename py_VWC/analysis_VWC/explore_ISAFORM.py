@@ -130,6 +130,29 @@ def polygon_get_field_scale_info(df_ref, field_shape, stack, out_dir, param, ANN
         df_ref, field_shape, all_touched=all_touched, buffer_m=buffer_m,
         min_pixels=min_pixels, export_path=export_path)
 
+    # Purezza: quota dell'area di ogni pixel che cade nel poligono (a 250 m i pixel sono spesso misti)
+    from shapely.geometry import box
+    with rasterio.open(df_ref['filepath'].iloc[0]) as src:
+        tr, crs = src.transform, src.crs
+    shp = field_shape.to_crs(crs) if field_shape.crs != crs else field_shape
+    pur = []
+    for id_, geom in zip(shp['id'], shp.geometry):
+        idx = field_indices.get(id_)
+        if idx is None:
+            pur.append({'id': id_, 'n_pixels': 0, 'purezza_media': np.nan, 'purezza_min': np.nan})
+            continue
+        fr = []
+        for r, c in zip(*idx):
+            x0, y0 = tr * (c, r)
+            x1, y1 = tr * (c + 1, r + 1)
+            px = box(min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+            fr.append(px.intersection(geom).area / px.area)
+        pur.append({'id': id_, 'n_pixels': len(fr), 'purezza_media': float(np.mean(fr)),
+                    'purezza_min': float(np.min(fr))})
+    df_pur = pd.DataFrame(pur)
+    df_pur.to_excel(f'{out_dir}/{param}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx', index=False)
+    print(f"  {param}: purezza media dei pixel {df_pur['purezza_media'].round(2).tolist()}")
+
     stack_shape = stack.isel(time=0).shape
     if tuple(stack_shape) != tuple(grid_shape):
         raise ValueError(f"{param}: la griglia dello stack {stack_shape} è diversa da quella "
@@ -238,10 +261,10 @@ DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 SITO = "ApulianTav"
 SENS = 'S1'
 POL = 'VV'
-RONs = ['A146', 'D124']
+RONs = ['A146', 'D124', 'A44']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-bpp_list = [0.1, 0.12]
-TYPE = 'merged'
+bpp_list = [0.1]
+TYPE = '250m_sm_avg'
 V = 18
 version = f'_V{V}'
 
@@ -345,6 +368,7 @@ for ANNO, conf in CAMPAGNE.items():
                                  export_pixels=EXPORT_PIXELS, **EXTRACT_KW)
 
     # Coppie in situ - SAR di tutte le orbite/bpp dell'anno (per il riepilogo finale)
+    OPT_PARAM = {}   # TYPE -> nome del file del CWC S2 sulla griglia del VWC SAR
     for RON in RONs:
         match = re.match(r"([a-zA-Z])(\d+)", RON)
         ORBITA = match.group(1)
@@ -364,6 +388,9 @@ for ANNO, conf in CAMPAGNE.items():
             # -------------- PROCESSING ----------------
             ############################################
             df_VWC =get_VWC_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, ORBITA, TRACK, bpp, SENS, V, TYPE)
+            if df_VWC is None or df_VWC.empty:
+                print(f"[SKIP] nessuna mappa VWC {TYPE} V{V} nel DB per {ANNO} {ORBITA}{TRACK} bpp={bpp}")
+                continue
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
             df_vv, df_vh, df_shape, df_raster, df_SSM, df_inc, df_text = get_filtered_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, ORBITA, TRACK, MASKED, SENS)
             df_alpha2 = get_alpha2_decorr_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, ORBITA, TRACK, SENS)
@@ -375,7 +402,15 @@ for ANNO, conf in CAMPAGNE.items():
             vhvv_stack = vh_stack / vv_stack
             ssm_stack = load_stack_from_df(df_SSM, "SSM")
 
-            polygon_get_field_scale_info(df_vh, crop_shape, VWC_stack, out_dir_VWC, f"VWC_{bpp}", ANNO, ORBITA, TRACK,
+            # CWC S2 alla stessa risoluzione del VWC SAR (250 m: media 3x3 come per il SAR), una volta per anno
+            if TYPE not in OPT_PARAM:
+                opt_c, opt_agg = stack_to_vwc_grid(VWC_opt_stack, df_VWC['filepath'].iloc[0])
+                OPT_PARAM[TYPE] = f"VWC_opt_{TYPE}" if opt_agg else "VWC_opt"
+                if opt_agg:
+                    polygon_get_field_scale_info(df_VWC, crop_shape, opt_c, out_dir_vwc_opt, OPT_PARAM[TYPE], ANNO, ORBIT_S2, TRACK_S2, **EXTRACT_KW)
+            opt_param = OPT_PARAM[TYPE]
+            # Griglia del VWC (250 m o 100 m secondo TYPE): pixel col centro nel poligono = nearest sugli indici
+            polygon_get_field_scale_info(df_VWC, crop_shape, VWC_stack, out_dir_VWC, f"VWC_{bpp}_{TYPE}", ANNO, ORBITA, TRACK,
                                          export_pixels=EXPORT_PIXELS, **EXTRACT_KW)
             for st, nm in [(vhvv_stack, "VHVV"), (vv_stack, "VV"), (ssm_stack, "SSM"),
                            (vh_stack, "VH"), (alpha2_stack, "alpha2")]:
@@ -384,15 +419,15 @@ for ANNO, conf in CAMPAGNE.items():
             ############################################
             # ----------- RESULTS ANALYSIS -------------
             ############################################
-            df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_mean_fieldscale_{tag}.xlsx")
-            df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_stds_fieldscale_{tag}.xlsx")
-            df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_nan_fieldscale_{tag}.xlsx")
-            df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_invalid_fieldscale_{tag}.xlsx")
+            df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_mean_fieldscale_{tag}.xlsx")
+            df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_stds_fieldscale_{tag}.xlsx")
+            df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_nan_fieldscale_{tag}.xlsx")
+            df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_invalid_fieldscale_{tag}.xlsx")
             df_mean_VV = pd.read_excel(f"{out_dir}/VV_mean_fieldscale_{tag}.xlsx")
             df_mean_VHVV = pd.read_excel(f"{out_dir}/VHVV_mean_fieldscale_{tag}.xlsx")
             df_mean_SSM = pd.read_excel(f"{out_dir}/SSM_mean_fieldscale_{tag}.xlsx")
             df_mean_alpha2 = pd.read_excel(f"{out_dir}/alpha2_mean_fieldscale_{tag}.xlsx")
-            df_mean_VWC_opt = pd.read_excel(f"{out_dir_vwc_opt}/VWC_opt_mean_fieldscale_{ANNO}_{ORBIT_S2}{TRACK_S2}.xlsx")
+            df_mean_VWC_opt = pd.read_excel(f"{out_dir_vwc_opt}/{opt_param}_mean_fieldscale_{ANNO}_{ORBIT_S2}{TRACK_S2}.xlsx")
 
             df_pixels = df_mean_VV[['id', 'n_pixels']].copy()
 
@@ -483,8 +518,8 @@ for ANNO, conf in CAMPAGNE.items():
                         'n_pixels': n_pix
                     })
 
-            pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{tag}.xlsx', index=False)
-            pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{tag}.xlsx', index=False)
+            pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{tag}_{TYPE}.xlsx', index=False)
+            pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{tag}_{TYPE}.xlsx', index=False)
 
             df_interp_opt, date_cols_opt = interpolate_vwc_dates(df_mean_VWC, df_mean_VWC_opt, id_col='id')
 
@@ -513,7 +548,10 @@ for ANNO, conf in CAMPAGNE.items():
             df_regr['year'] = ANNO
             df_regr['RON'] = f'{ORBITA}{TRACK}'
             df_regr['bpp'] = bpp
-            df_regr.to_excel(f'{out_dir_VWC}/data_for_regression.xlsx', index=False)
+            # Purezza dei pixel del campo sulla griglia del VWC (solo informativa)
+            _pix = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") if os.path.exists(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") else None
+            df_regr = add_purity(df_regr, 'Field_ID', _pix, {v: k for k, v in ID_TO_NAME.items()})
+            df_regr.to_excel(f'{out_dir_VWC}/data_for_regression_{TYPE}.xlsx', index=False)
             ALL_REGR.append(df_regr)
             save_vhvv_regression(lista_vhvv, f'{out_dir_VWC}/data_for_regression_VHVV.xlsx')
             print(f"POMODORO {tag} bpp {bpp}: {len(df_regr)} coppie SAR-in situ entro {t_days}")
@@ -537,7 +575,7 @@ for ANNO, conf in CAMPAGNE.items():
                 ax_n.tick_params(axis='both', labelsize=FS)
                 ax_n.legend(loc='lower right', prop={'weight': FW, 'size': FS - 6})
                 fig_n.suptitle(f'{CROP} {ANNO} - bpp: {bpp} - {ORBITA}{TRACK}', fontsize=FS, fontweight=FW, y=0.96)
-                fig_n.savefig(f'{out_fig}/regress_nearest_{CROP}_{ANNO}_bpp_{bpp}_{ORBITA}{TRACK}.png', bbox_inches='tight')
+                fig_n.savefig(f'{out_fig}/regress_nearest_{CROP}_{ANNO}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png', bbox_inches='tight')
                 plt.close(fig_n)
 
             # ------------------------------------------------------------------
@@ -551,9 +589,9 @@ for ANNO, conf in CAMPAGNE.items():
             if len(merged_opt_s1) > 2:
                 density_plot_regression(
                     merged_opt_s1['VWC_opt'], merged_opt_s1['VWC_S1'],
-                    xlabel='VWC Ottico (S2, interpolato su date S1)', ylabel='VWC SAR (S1)',
-                    title=f'{CROP} {ANNO} - VWC Ottico vs SAR - bpp {bpp} - {ORBITA}{TRACK}',
-                    out_path=f'{out_fig}/regress_VWC_opt_vs_S1_{CROP}_{ANNO}_bpp_{bpp}_{ORBITA}{TRACK}.png')
+                    xlabel='CWC ottico (S2, interpolato su date S1)', ylabel='VWC SAR (S1)',
+                    title=f'{CROP} {ANNO} - CWC ottico (S2) vs VWC SAR - bpp {bpp} - {ORBITA}{TRACK}',
+                    out_path=f'{out_fig}/regress_VWC_opt_vs_S1_{CROP}_{ANNO}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png')
             else:
                 print(f"ATTENZIONE: nessuna sovrapposizione VWC_opt/VWC_S1 per {tag} bpp={bpp}.")
 
@@ -567,7 +605,7 @@ for ANNO, conf in CAMPAGNE.items():
                 field_name = ID_TO_NAME[id_current]
                 n_pix = df_mean_VWC['n_pixels'].iloc[i]
                 titolo = f'{CROP} {ANNO} - Field: {field_name} - bpp: {bpp} - {ORBITA}{TRACK}'
-                suff = f'{CROP}_{ANNO}_{field_name}_bpp_{bpp}_{ORBITA}{TRACK}'
+                suff = f'{CROP}_{ANNO}_{field_name}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}'
 
                 biom_id = biom_crop[biom_crop['field'] == field_name].sort_values('Date_dt')
 
@@ -625,7 +663,7 @@ for ANNO, conf in CAMPAGNE.items():
                         ax_lin_opt.set_ylabel('CWC from S2 (interpolated)', fontsize=FS, fontweight=FW)
                         gmo = max(np.nanmax(VWC_inter[mask_opt_valid]), np.nanmax(VWC_opt_field[mask_opt_valid]))
                         ax_lin_opt.set_xlim([0, gmo + 0.5]); ax_lin_opt.set_ylim([0, gmo + 0.5])
-                        fig_lin_opt.suptitle(f'{CROP} {ANNO} - Field: {field_name} - VWC from S2 vs in situ',
+                        fig_lin_opt.suptitle(f'{CROP} {ANNO} - Field: {field_name} - CWC from S2 vs in situ VWC',
                                              fontsize=FS, fontweight=FW, y=0.96)
                         ax_lin_opt.text(0.05, 0.95, stats_text_opt, transform=ax_lin_opt.transAxes, fontsize=FS - 6,
                                         verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
@@ -750,7 +788,7 @@ for ANNO, conf in CAMPAGNE.items():
                 ax_lin.text(0.7, 0.05, stats_text, transform=ax_lin.transAxes, fontsize=FS - 6, fontweight=FW,
                             verticalalignment='bottom', horizontalalignment='left',
                             bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
-                fig_lin.savefig(f'{out_fig}/regress_VHVV_VWC_{CROP}_{ANNO}_{ORBITA}{TRACK}.png')
+                fig_lin.savefig(f'{out_fig}/regress_VHVV_VWC_{CROP}_{ANNO}_{ORBITA}{TRACK}_{TYPE}.png')
                 plt.close(fig_lin)
             else:
                 print(f"{tag}: punti insufficienti per la regressione VH/VV - VWC in situ ({ok.sum()}).")
@@ -869,18 +907,18 @@ def scatter_multi_anno_multi_RON(df, title, out_path):
 ALL_REGR = [d for d in ALL_REGR if d is not None and not d.empty]
 if ALL_REGR:
     df_all = pd.concat(ALL_REGR, ignore_index=True)
-    df_all.to_excel(f'{BASE}/data_for_regression_all_years{version}.xlsx', index=False)
+    df_all.to_excel(f'{BASE}/data_for_regression_all_years{version}_{TYPE}.xlsx', index=False)
     anni_str = '-'.join(str(a) for a in sorted(df_all['year'].unique()))
 
     # Un grafico per ogni orbita e bpp
     for (ron, bpp), g in df_all.groupby(['RON', 'bpp']):
         scatter_multi_anno(g, f'{CROP} {anni_str} - bpp: {bpp} - {ron}',
-                           f'{out_fig}/scatter_all_years_{CROP}_bpp_{bpp}_{ron}.png')
+                           f'{out_fig}/scatter_all_years_{CROP}_bpp_{bpp}_{ron}_{TYPE}.png')
 
     # Un grafico per ogni bpp con tutte le orbite
     for bpp, g in df_all.groupby('bpp'):
         ron_str = '-'.join(sorted(g['RON'].unique()))
         scatter_multi_anno_multi_RON(g, f'{CROP} {anni_str} - bpp: {bpp} - {ron_str}',
-                                     f'{out_fig}/scatter_all_years_all_RON_{CROP}_bpp_{bpp}.png')
+                                     f'{out_fig}/scatter_all_years_all_RON_{CROP}_bpp_{bpp}_{TYPE}.png')
 else:
     print("Nessuna coppia SAR - in situ per lo scatter multi-anno.")

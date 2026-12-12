@@ -54,16 +54,32 @@ POL = 'VV'
 
 if SITO == 'ApulianTav':
     RONs = [ 'A146', 'D124']
-    ANNI = [ 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
+    RONs = ['A44']
+    ANNI = [ 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+
     bpp_list = [0.1]
 if SITO == 'Cologne':
     RONs = [ 'D37', 'A88', 'D139']
-    ANNI = [ 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
-    bpp_list = [0.12]
+    RONs = ['A15']
+    ANNI = [ 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025]
 
+    bpp_list = [0.12]
+if SITO == 'JDS':
+    RONs = [ 'D95', 'A117']
+    ANNI = [ 2021, 2022, 2023, 2024, 2025]
+    bpp_list = [ 0.1]
+
+
+# Griglia di riferimento del sito: ogni stack viene portato su questa griglia prima del
+# ricampionamento a 250 m, così i blocchi 3x3 coincidono per tutte le orbite (e con il CWC).
+# None = nessun allineamento (le orbite del sito hanno già la stessa griglia).
+REF_GRID = {
+    'Cologne': '/home/rossi/mnt/hav/soil/work/data_SR/VWC/output_VWC_V18/Cologne/'
+               'output_VWC_S1_D37_0.12_2019_merged/VWC_merged_20190103.tif',   # D37
+}.get(SITO)
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-V = 17
+V = 18
 version = f'_V{V}'
 TYPE = 'merged'
 
@@ -120,6 +136,8 @@ for ANNO in ANNI:
                 print(f"[SKIP] Nessuna mappa VWC {TYPE} V{V} per {SITO} {RON} bpp={bpp} {ANNO}")
                 continue
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
+            if REF_GRID is not None:
+                VWC_stack = align_to_ref_grid(VWC_stack, REF_GRID)
 
             # Rimuovo i valori non fisici
             VWC_stack_filtered = filter_negative_vals(VWC_stack)

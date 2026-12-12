@@ -1,9 +1,10 @@
 """
 Supplementary analysis of field-scale VWC PEAKS.
 
-For one site and one crop, over all available years:
+For one site and one crop, over all available years (TYPE: 'merged' maps at 100 m or
+'250m_sm_avg' maps; at 250 m the CWC S2 is the one aggregated on the same 3x3 grid):
   - for each field: peak date (and DOY) and peak value, for both the SAR VWC
-    (Sentinel-1 or SAOCOM-1) and the optical VWC (Sentinel-2);
+    (Sentinel-1 or SAOCOM-1) and the optical CWC (canopy water content, Sentinel-2);
   - for the crop: mean and standard deviation of the peak date and of the peak value;
   - for each field: number of optical estimates compared to SAR estimates (and their mean);
   - SAR vs optical comparison on the same fields (differences, statistical tests).
@@ -18,8 +19,10 @@ import sys
 import traceback
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
-if current_dir not in sys.path:
-    sys.path.append(current_dir)
+root_dir = os.path.dirname(current_dir)          # /home/rossi/VWC: rende importabile il pacchetto py_VWC
+for _d in (current_dir, root_dir):
+    if _d not in sys.path:
+        sys.path.append(_d)
 
 import numpy as np
 import pandas as pd
@@ -28,8 +31,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from utils import *            # load_fieldscale_group
-from utils_analysis import *   # clean_and_order_df
+from py_VWC.utils.utils_analysis import load_fieldscale_group, clean_and_order_df
 
 try:
     from scipy import stats as sps
@@ -42,21 +44,23 @@ except ImportError:
 BASE_DIR = "/home/rossi/VWC"
 SITO = "ApulianTav"
 SENS = 'S1'                 # 'S1' or 'SAO1'
-CROP = 'Tomato' #'Winter cereals'     # one crop at a time (same name used in the main script)
+CROP =  'Winter cereals'#'Tomato'     # one crop at a time (same name used in the main script)
 ANNI = None                 # None = all years found on disk; otherwise e.g. [2022, 2023, 2025]
 
 if SENS == 'S1':
     RONs = ['A146', 'D124'] if SITO == 'ApulianTav' else ['A88', 'D139', 'D37']
-    bpp_list = [0.1, 0.12]
+    bpp_list = [0.1] if SITO == 'ApulianTav' else [0.12]   # bpp con output V18
 else:
     RONs = ['AS4', 'AS3', 'DS4'] if SITO == 'ApulianTav' else ['AS4', 'AS3', 'DS4', 'DS3']
     bpp_list = [0.1]
 
 ORBIT_S2 = "U"
 TRACK_S2 = "0"
-V = 11
+V = 18
 version = f'_V{V}'
-TYPE = 'merged'
+TYPE = '250m_sm_avg'        # 'merged' (100 m) oppure '250m_sm_avg' (mappe a 250 m)
+# CWC S2 per campo: a 250 m quello aggregato sulla stessa griglia del VWC (file con suffisso _{TYPE})
+OPT_PREFIX_SFX = '' if TYPE == 'merged' else f'_{TYPE}'
 
 MIN_OBS = 3                 # minimum number of valid estimates in a field to look for the peak
 SMOOTH_WINDOW = None        # None = peak on raw data; e.g. 3 = rolling median over 3 dates
@@ -70,7 +74,7 @@ SENS_LABEL = {'S1': 'Sentinel-1', 'SAO1': 'SAOCOM-1'}
 COLORS = {'SAR': '#0050B4', 'OPT': '#E8590C'}
 YEAR_PALETTE = 'Set1'       # saturated palette to tell years apart in the scatter plots
 crop_fn = CROP.replace(" ", "_")
-OUT_DIR = f'{BASE_DIR}/{SITO}/peak_analysis_{crop_fn}_{SENS}{version}'
+OUT_DIR = f'{BASE_DIR}/{SITO}/peak_analysis_{crop_fn}_{SENS}{version}_{TYPE}'
 
 
 ############################################
@@ -114,8 +118,24 @@ def date_columns(df, exclude=('RASTER_ID', 'n_pixels')):
             if c not in exclude and pd.notna(pd.to_datetime(str(c), errors='coerce'))]
 
 
-def load_mean(d, prefix, anno, orb, trk, df_pixels=None, what=''):
-    """Field means (wide format) already computed by the main script."""
+def fine_pixel_counts(anno, orb, trk, bpp):
+    """A 250 m: pixel a 100 m di ogni campo (n_pixels_fine del file _pixels_ salvato da
+    analysis_VWC_tempAp_debug). Il filtro n_pixels > 5 usa questi conteggi, come lo script di
+    debug, così i campi sono gli stessi del merged (nei file a 250 m n_pixels conta i pixel da 250 m)."""
+    path = os.path.join(sar_dir(anno, orb, trk, bpp),
+                        f'VWC_{crop_fn}_bpp_{bpp}_{TYPE}_pixels_{anno}_{orb}{trk}.xlsx')
+    if not os.path.exists(path):
+        if os.path.exists(path.replace('_pixels_', '_mean_fieldscale_')):   # avviso solo se il VWC c'è
+            print(f"  ATTENZIONE: file dei pixel a 100 m non trovato ({path}): il filtro usa i pixel a 250 m")
+        return None
+    pix = pd.read_excel(path)
+    return pix.rename(columns={'id': 'RASTER_ID'})[['RASTER_ID', 'n_pixels_fine']] \
+        .rename(columns={'n_pixels_fine': 'n_pixels'})
+
+
+def load_mean(d, prefix, anno, orb, trk, df_pixels=None, what='', n_pixels_override=None):
+    """Field means (wide format) already computed by the main script.
+    n_pixels_override: tabella RASTER_ID, n_pixels che sostituisce la colonna n_pixels del file."""
     if not os.path.isdir(d):
         print(f"  {what}: folder not found ({d})")
         return None
@@ -125,6 +145,9 @@ def load_mean(d, prefix, anno, orb, trk, df_pixels=None, what=''):
         print(f"  {what}: cannot read ({e})")
         return None
     mean = g['mean']
+    if n_pixels_override is not None:
+        mean = normalize_raster_id(mean.drop(columns=['n_pixels'], errors='ignore')) \
+            .merge(n_pixels_override, on='RASTER_ID', how='left')
     pix = df_pixels if df_pixels is not None else mean[['RASTER_ID', 'n_pixels']].copy()
     df, _ = clean_and_order_df(mean, pix)
     return normalize_raster_id(df)
@@ -169,16 +192,22 @@ def doy_to_ddmm(doy):
 
 
 def summarize(df, by):
-    """Mean and standard deviation of peak DOY and peak value per group."""
+    """Median (with 25th-75th percentiles), mean and standard deviation of peak DOY and peak value per group."""
     d = df.dropna(subset=['peak_doy'])
     if EXCLUDE_EDGE_PEAKS:
         d = d[d['edge_peak'] != True]
     out = d.groupby(by).agg(
         n_fields=('RASTER_ID', 'size'),
+        peak_doy_median=('peak_doy', 'median'),
+        peak_doy_q25=('peak_doy', lambda x: x.quantile(.25)), peak_doy_q75=('peak_doy', lambda x: x.quantile(.75)),
+        peak_value_median=('peak_value', 'median'),
+        peak_value_q25=('peak_value', lambda x: x.quantile(.25)),
+        peak_value_q75=('peak_value', lambda x: x.quantile(.75)),
         peak_doy_mean=('peak_doy', 'mean'), peak_doy_std=('peak_doy', 'std'),
         peak_value_mean=('peak_value', 'mean'), peak_value_std=('peak_value', 'std'),
         n_obs_mean=('n_obs', 'mean'), n_obs_std=('n_obs', 'std'),
         n_edge_peaks=('edge_peak', lambda x: int(np.nansum(x.astype(float))))).reset_index()
+    out['peak_date_median'] = out['peak_doy_median'].apply(doy_to_ddmm)
     out['peak_date_mean'] = out['peak_doy_mean'].apply(doy_to_ddmm)
     return out
 
@@ -212,6 +241,11 @@ def compare_paired(paired, by):
             n_obs_SAR_mean=g['n_obs_SAR'].mean(), n_obs_OPT_mean=g['n_obs_OPT'].mean(),
             ratio_OPT_SAR_mean=g['ratio_OPT_SAR'].mean(), ratio_OPT_SAR_std=g['ratio_OPT_SAR'].std(),
             n_fields_peak=len(g_pk),
+            peak_doy_SAR_median=g_pk['peak_doy_SAR'].median(), peak_doy_OPT_median=g_pk['peak_doy_OPT'].median(),
+            delta_doy_median=g_pk['delta_doy'].median(),
+            peak_value_SAR_median=g_pk['peak_value_SAR'].median(),
+            peak_value_OPT_median=g_pk['peak_value_OPT'].median(),
+            delta_value_median=g_pk['delta_value'].median(),
             peak_doy_SAR_mean=g_pk['peak_doy_SAR'].mean(), peak_doy_SAR_std=g_pk['peak_doy_SAR'].std(),
             peak_doy_OPT_mean=g_pk['peak_doy_OPT'].mean(), peak_doy_OPT_std=g_pk['peak_doy_OPT'].std(),
             delta_doy_mean=g_pk['delta_doy'].mean(), delta_doy_std=g_pk['delta_doy'].std(),
@@ -219,6 +253,8 @@ def compare_paired(paired, by):
             peak_value_OPT_mean=g_pk['peak_value_OPT'].mean(), peak_value_OPT_std=g_pk['peak_value_OPT'].std(),
             delta_value_mean=g_pk['delta_value'].mean(), delta_value_std=g_pk['delta_value'].std(),
         )
+        row['peak_date_SAR_median'] = doy_to_ddmm(row['peak_doy_SAR_median'])
+        row['peak_date_OPT_median'] = doy_to_ddmm(row['peak_doy_OPT_median'])
         row['peak_date_SAR_mean'] = doy_to_ddmm(row['peak_doy_SAR_mean'])
         row['peak_date_OPT_mean'] = doy_to_ddmm(row['peak_doy_OPT_mean'])
         for what in ('doy', 'value'):
@@ -230,7 +266,7 @@ def compare_paired(paired, by):
 
 
 def source_label(src):
-    return f'from {SENS_LABEL[SENS]}' if src == 'SAR' else 'from Sentinel-2'
+    return f'VWC from {SENS_LABEL[SENS]}' if src == 'SAR' else 'CWC from Sentinel-2'
 
 
 def boxplot_peaks(per_field, ron, bpp, out_dir):
@@ -241,7 +277,7 @@ def boxplot_peaks(per_field, ron, bpp, out_dir):
         return
     fig, axes = plt.subplots(1, 2, figsize=(13, 5))
     for ax, col, lab in [(axes[0], 'peak_doy', 'Peak DOY'),
-                         (axes[1], 'peak_value', 'Peak VWC [kg/m^2]')]:
+                         (axes[1], 'peak_value', 'Peak VWC / CWC [kg/m²]')]:
         sns.boxplot(data=d, x='anno', y=col, hue='source', ax=ax, showmeans=True,
                     palette=COLORS, hue_order=['SAR', 'OPT'], saturation=1,
                     linewidth=1.3, linecolor='black',
@@ -251,16 +287,16 @@ def boxplot_peaks(per_field, ron, bpp, out_dir):
         ax.set_ylabel(lab)
         h, _ = ax.get_legend_handles_labels()
         ax.legend(h, [source_label('SAR'), source_label('OPT')], title=None)
-    fig.suptitle(f'Field-scale VWC peaks - {CROP} - {SITO} - {ron} - bpp={bpp}')
+    fig.suptitle(f'Field-scale VWC (SAR) / CWC (S2) peaks - {CROP} - {SITO} - {ron} - bpp={bpp} - {TYPE}')
     fig.tight_layout()
-    p = os.path.join(out_dir, f'peaks_boxplot_{crop_fn}_{ron}_bpp_{bpp}.png')
+    p = os.path.join(out_dir, f'peaks_boxplot_{crop_fn}_{ron}_bpp_{bpp}_{TYPE}.png')
     fig.savefig(p, dpi=150)
     plt.close(fig)
     print(f"  Boxplot saved: {p}")
 
 
 def barplot_peaks(sum_year, sum_all, ron, bpp, out_dir, sources=('SAR', 'OPT'), file_tag=''):
-    """Bars = mean, whiskers = ± standard deviation, per year.
+    """Bars = median, whiskers = 25th-75th percentiles, per year.
     sources: which sources to plot, e.g. ('SAR', 'OPT') side by side or ('SAR',) only.
     Panels: peak DOY and peak value."""
     sy = sum_year[(sum_year['RON'] == ron) & (sum_year['bpp'] == bpp)].copy()
@@ -272,8 +308,9 @@ def barplot_peaks(sum_year, sum_all, ron, bpp, out_dir, sources=('SAR', 'OPT'), 
     groups = [str(a) for a in sorted(sy['anno'].unique())]
     d['anno'] = d['anno'].astype(str)
 
-    panels = [('peak_doy', 'Peak Date (mean ± std)'),
-              ('peak_value', 'Peak VWC [kg/m^2] (mean ± std)')]
+    panels = [('peak_doy', 'Peak Date (median, 25-75%)'),
+              ('peak_value', ('Peak VWC / CWC' if 'OPT' in sources else 'Peak VWC')
+               + ' [kg/m²] (median, 25-75%)')]
     fig, axes = plt.subplots(1, 2, figsize=(12, 4))
     x = np.arange(len(groups))
     n_src = len(sources)
@@ -283,15 +320,18 @@ def barplot_peaks(sum_year, sum_all, ron, bpp, out_dir, sources=('SAR', 'OPT'), 
         lows = []
         for src, off in zip(sources, offsets):
             s = d[d['source'] == src].set_index('anno').reindex(groups)
-            mean, std = s[f'{col}_mean'].values, s[f'{col}_std'].fillna(0).values
-            ax.bar(x + off, mean, w, yerr=std, capsize=6, color=COLORS[src],
+            med = s[f'{col}_median'].values
+            lo = np.clip(med - s[f'{col}_q25'].values, 0, None)
+            hi = np.clip(s[f'{col}_q75'].values - med, 0, None)
+            lo, hi = np.nan_to_num(lo), np.nan_to_num(hi)
+            ax.bar(x + off, med, w, yerr=[lo, hi], capsize=6, color=COLORS[src],
                    edgecolor='black', linewidth=1, label=source_label(src),
                    error_kw=dict(ecolor='black', elinewidth=1.4, capthick=1.4))
-            for xi, m, sd in zip(x + off, mean, std):
+            for xi, m, up in zip(x + off, med, hi):
                 if np.isfinite(m):
                     txt = doy_to_ddmm(m) if col == 'peak_doy' else f'{m:.2f}' if col == 'peak_value' else f'{m:.1f}'
-                    ax.text(xi, m + sd, txt, ha='center', va='bottom', fontsize=8, fontweight='bold')
-            lows.append(np.nanmin(mean - std))
+                    ax.text(xi, m + up, txt, ha='center', va='bottom', fontsize=8, fontweight='bold')
+            lows.append(np.nanmin(med - lo))
         if col == 'peak_doy':
             # Bars start from a DOY close to the data, otherwise differences of a few days
             # on values of ~100-200 would not be visible. Ticks shown as day-month.
@@ -306,13 +346,14 @@ def barplot_peaks(sum_year, sum_all, ron, bpp, out_dir, sources=('SAR', 'OPT'), 
         ax.set_xlabel('Year')
         ax.set_title(lab, fontsize=11)
         ax.margins(y=0.12)
-    fig.suptitle(f'VWC peaks - {CROP} - {SITO} - {ron} - bpp={bpp}', fontweight='bold')
+    what = 'VWC (SAR) / CWC (S2)' if 'OPT' in sources else 'VWC (SAR)'
+    fig.suptitle(f'{what} peaks - {CROP} - {SITO} - {ron} - bpp={bpp} - {TYPE}', fontweight='bold')
     fig.tight_layout(rect=(0, 0.08, 1, 1))   # room at the bottom for the legend
     # Single legend below the plots, on one row
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(handles, labels, loc='lower center', ncol=len(labels),
                bbox_to_anchor=(0.5, 0), frameon=False)
-    p = os.path.join(out_dir, f'peaks_barplot{file_tag}_{crop_fn}_{ron}_bpp_{bpp}.png')
+    p = os.path.join(out_dir, f'peaks_barplot{file_tag}_{crop_fn}_{ron}_bpp_{bpp}_{TYPE}.png')
     fig.savefig(p, dpi=150, bbox_inches='tight')
     plt.close(fig)
     print(f"  Barplot saved: {p}")
@@ -324,18 +365,18 @@ def scatter_peaks(paired, ron, bpp, out_dir):
     if d.empty:
         return
     fig, axes = plt.subplots(1, 2, figsize=(12, 5.5))
-    for ax, what, lab in [(axes[0], 'doy', 'Peak DOY'), (axes[1], 'value', 'Peak VWC [kg/m^2]')]:
+    for ax, what, lab in [(axes[0], 'doy', 'Peak DOY'), (axes[1], 'value', 'Peak [kg/m²]')]:
         x, y = d[f'peak_{what}_OPT'], d[f'peak_{what}_SAR']
         sns.scatterplot(x=x, y=y, hue=d['anno'].astype(str), ax=ax, alpha=0.9,
                         palette=YEAR_PALETTE, edgecolor='black', linewidth=0.5, s=45)
         lo, hi = np.nanmin([x.min(), y.min()]), np.nanmax([x.max(), y.max()])
         ax.plot([lo, hi], [lo, hi], 'r--', lw=1, label='1:1 line')
-        ax.set_xlabel(f'{lab} - Sentinel-2')
-        ax.set_ylabel(f'{lab} - {SENS_LABEL[SENS]}')
+        ax.set_xlabel(f'{lab} - CWC Sentinel-2')
+        ax.set_ylabel(f'{lab} - VWC {SENS_LABEL[SENS]}')
         ax.legend(title='Year')
-    fig.suptitle(f'Field-scale peak, SAR vs optical - {CROP} - {ron} - bpp={bpp}')
+    fig.suptitle(f'Field-scale peak, VWC SAR vs CWC S2 - {CROP} - {ron} - bpp={bpp} - {TYPE}')
     fig.tight_layout()
-    p = os.path.join(out_dir, f'peaks_scatter_{crop_fn}_{ron}_bpp_{bpp}.png')
+    p = os.path.join(out_dir, f'peaks_scatter_{crop_fn}_{ron}_bpp_{bpp}_{TYPE}.png')
     fig.savefig(p, dpi=150)
     plt.close(fig)
     print(f"  Scatter saved: {p}")
@@ -348,7 +389,7 @@ def main():
     sns.set_theme(style="whitegrid")
     os.makedirs(OUT_DIR, exist_ok=True)
     opt_dir = f'{BASE_DIR}/{SITO}/fieldscale_vwc_opt'
-    opt_cache = {}   # optical VWC does not depend on RON/bpp: read once per year
+    opt_cache = {}   # CWC S2 does not depend on RON/bpp: read once per year
 
     all_peaks, all_paired = [], []
     for RON in RONs:
@@ -368,11 +409,14 @@ def main():
                         except Exception:
                             df_pixels = None
 
+                    pix_fine = fine_pixel_counts(anno, orb, trk, bpp) if TYPE != 'merged' else None
                     df_sar = load_mean(sar_dir(anno, orb, trk, bpp), f'VWC_{crop_fn}_bpp_{bpp}_{TYPE}',
-                                       anno, orb, trk, df_pixels, what=f'[{anno}/{RON}/{bpp}] SAR VWC')
+                                       anno, orb, trk, df_pixels, what=f'[{anno}/{RON}/{bpp}] SAR VWC',
+                                       n_pixels_override=pix_fine)
                     if anno not in opt_cache:
-                        opt_cache[anno] = load_mean(opt_dir, f'VWC_opt_{crop_fn}', anno, ORBIT_S2, TRACK_S2,
-                                                    df_pixels, what=f'[{anno}] optical VWC')
+                        opt_cache[anno] = load_mean(opt_dir, f'VWC_opt_{crop_fn}{OPT_PREFIX_SFX}', anno,
+                                                    ORBIT_S2, TRACK_S2, df_pixels, what=f'[{anno}] CWC S2',
+                                                    n_pixels_override=pix_fine)
                     df_opt = opt_cache[anno]
                     if df_sar is None or df_sar.empty or df_opt is None or df_opt.empty:
                         print(f"  [{anno}/{RON}/{bpp}] missing data, year skipped.")
@@ -385,8 +429,8 @@ def main():
                     if COMMON_FIELDS_ONLY:
                         common = m_sar.index.intersection(m_opt.index)
                         m_sar, m_opt = m_sar.loc[common], m_opt.loc[common]
-                    print(f"  [{anno}/{RON}/{bpp}] fields: SAR {len(m_sar)} | optical {len(m_opt)} | "
-                          f"dates: SAR {m_sar.shape[1]} | optical {m_opt.shape[1]}")
+                    print(f"  [{anno}/{RON}/{bpp}] fields: SAR {len(m_sar)} | CWC S2 {len(m_opt)} | "
+                          f"dates: SAR {m_sar.shape[1]} | CWC S2 {m_opt.shape[1]}")
 
                     p_sar = field_peaks(m_sar, 'SAR')
                     p_opt = field_peaks(m_opt, 'OPT')
@@ -427,7 +471,7 @@ def main():
 
     # Column 'anno' renamed to 'year' in the Excel output
     ren = {'anno': 'year'}
-    out_xlsx = os.path.join(OUT_DIR, f'peak_analysis_{crop_fn}_{SENS}.xlsx')
+    out_xlsx = os.path.join(OUT_DIR, f'peak_analysis_{crop_fn}_{SENS}_{TYPE}.xlsx')
     with pd.ExcelWriter(out_xlsx) as w:
         sum_year.rename(columns=ren).to_excel(w, sheet_name='summary_by_year', index=False)
         sum_all.to_excel(w, sheet_name='summary_all_years', index=False)
@@ -449,10 +493,10 @@ def main():
         scatter_peaks(paired, ron, bpp, OUT_DIR)
 
     pd.set_option('display.width', 200)
-    print("\n=== SAR vs optical comparison (all years) ===")
-    print(cmp_all[['RON', 'bpp', 'n_fields_peak', 'peak_date_SAR_mean', 'peak_doy_SAR_std',
-                   'peak_date_OPT_mean', 'peak_doy_OPT_std', 'delta_doy_mean',
-                   'peak_value_SAR_mean', 'peak_value_OPT_mean', 'ratio_OPT_SAR_mean']].to_string(index=False))
+    print(f"\n=== VWC SAR vs CWC S2 ({TYPE}, all years) ===")
+    print(cmp_all[['RON', 'bpp', 'n_fields_peak', 'peak_date_SAR_median', 'peak_date_OPT_median',
+                   'delta_doy_median', 'peak_value_SAR_median', 'peak_value_OPT_median',
+                   'ratio_OPT_SAR_mean']].to_string(index=False))
 
 
 if __name__ == '__main__':

@@ -184,11 +184,14 @@ def check_raster_grid(df, name, ref_path=None, max_files=None, strict=True):
         _report("ERRORE", f"{name}: impossibile aprire il riferimento {ref_path}: {e}", strict)
         return
 
+    # transform confrontata con tolleranza: i file .img (alpha2) e i GTC possono scrivere la stessa
+    # griglia con differenze di arrotondamento (es. 5e-19 gradi sulla dimensione del pixel, 2015 D124)
+    tol = 1e-6 * max(abs(ref[1].a), abs(ref[1].e))
     diff = []
     for p in paths:
         try:
             with rasterio.open(p) as r:
-                if (r.crs, r.transform, r.shape) != ref:
+                if r.crs != ref[0] or r.shape != ref[2] or not r.transform.almost_equals(ref[1], precision=tol):
                     diff.append((p, r.crs, r.shape, r.transform))
                 if r.nodata is None:
                     _report("WARN", f"{name}: nodata non definito in {os.path.basename(p)}")

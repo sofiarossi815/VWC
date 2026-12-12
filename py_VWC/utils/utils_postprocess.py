@@ -73,6 +73,47 @@ def rolling_average_stack(stack, time_wind = 3):
     return result_stack.compute()
 
 '''
+Funzione per portare uno stack sulla griglia di riferimento del sito (prima del ricampionamento)
+'''
+def align_to_ref_grid(stack, ref_path):
+    """
+    Porta lo stack sulla griglia del raster ref_path (stessa risoluzione e CRS), così i blocchi
+    del ricampionamento (downsampling_stack) partono dalla stessa origine per tutte le orbite.
+    Nessuna interpolazione: lo scarto tra le origini deve essere un numero intero di pixel;
+    le celle della griglia non coperte dallo stack diventano NaN, quelle fuori griglia si tagliano.
+    Se lo stack è già sulla griglia di riferimento viene restituito invariato.
+    """
+    from affine import Affine
+    with rasterio.open(ref_path) as ref:
+        r_tr, r_h, r_w, r_crs = ref.transform, ref.height, ref.width, ref.crs
+    s_tr = stack.rio.transform()
+    s_crs = stack.rio.crs
+    if s_crs is not None and r_crs is not None and rasterio.crs.CRS.from_user_input(s_crs) != r_crs:
+        raise ValueError(f"CRS dello stack ({s_crs}) diverso da quello di riferimento ({r_crs})")
+    if s_tr.b or s_tr.d or not (np.isclose(s_tr.a, r_tr.a) and np.isclose(s_tr.e, r_tr.e)):
+        raise ValueError(f"Risoluzione dello stack ({s_tr.a}, {s_tr.e}) diversa da quella di "
+                         f"riferimento ({r_tr.a}, {r_tr.e}): allineamento non previsto")
+    off_x = (s_tr.c - r_tr.c) / r_tr.a
+    off_y = (s_tr.f - r_tr.f) / r_tr.e
+    if not (np.isclose(off_x, round(off_x), atol=1e-3) and np.isclose(off_y, round(off_y), atol=1e-3)):
+        raise ValueError(f"Scarto tra le origini non intero ({off_x:.3f}, {off_y:.3f} pixel): "
+                         f"allineamento non previsto")
+    off_x, off_y = int(round(off_x)), int(round(off_y))
+    if off_x == 0 and off_y == 0 and stack.sizes['x'] == r_w and stack.sizes['y'] == r_h:
+        return stack
+    # centri dei pixel della griglia di riferimento; lo scarto intero rende il match esatto
+    xs = r_tr.c + (np.arange(r_w) + 0.5) * r_tr.a
+    ys = r_tr.f + (np.arange(r_h) + 0.5) * r_tr.e
+    tol = abs(r_tr.a) / 4
+    out = stack.reindex(x=xs, y=ys, method='nearest', tolerance=tol)
+    out = out.assign_coords(x=xs, y=ys)
+    out = out.rio.write_crs(s_crs if s_crs is not None else r_crs)
+    out = out.rio.write_transform(Affine(r_tr.a, 0, r_tr.c, 0, r_tr.e, r_tr.f))
+    print(f"[griglia] stack {stack.sizes['y']}x{stack.sizes['x']} portato sulla griglia di riferimento "
+          f"{r_h}x{r_w} (scarto {off_x}, {off_y} pixel)")
+    return out
+
+'''
 Funzione per il ricampionamento spaziale di uno stack di immagini
 '''
 def downsampling_stack(stack, down_fact = 3, valist_th = 3):

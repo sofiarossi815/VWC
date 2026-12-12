@@ -40,19 +40,21 @@ POL = 'VV'
 
 if SENS == 'S1':
     if SITO == 'ApulianTav':
-        RONs = [ 'A146', 'D124', 'A44']   # le tracce senza output VWC vengono saltate con un avviso
+        #RONs = [ 'A146', 'D124', 'A44']   # le tracce senza output VWC vengono saltate con un avviso
+        RONs = [ 'A44']
         bpp_list = [0.12, 0.1]
-        ANNI = [2015, 2016, 2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
-        ANNI = [2017, 2018, 2021, 2022]
+        ANNI = [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
+
     if SITO == 'Cologne':
-        RONs = [ 'D37', 'A88', 'D139']
+        #RONs = [ 'D37', 'A88', 'D139']
+        RONs = ['A15']
         bpp_list = [ 0.1,0.12, 0.14]
         ANNI = [2015, 2016, 2017, 2018, 2019, 2020,2021, 2022, 2023, 2024, 2025, 2026]
-        ANNI = [2015, 2016, 2017, 2019]
+
     if SITO == 'JDS':
         RONs = [ 'D95', 'A117']
         bpp_list = [ 0.1,0.12, 0.14]
-        ANNI = [ 2021, 2022, 2023, 2024, 2025, 2026]
+        ANNI = [ 2021, 2022, 2023, 2024, 2025]
 if SENS == 'SAO1':
     if SITO == 'ApulianTav':
         RON_S1 = 'D124'

@@ -32,6 +32,7 @@ SITO = 'ApulianTav'         # 'Cologne' oppure 'ApulianTav'
 
 SENS = 'S1'
 V = 11
+TYPE = 'merged'              # tipo di VWC degli script per anno: 'merged' oppure '250m_sm_avg'
 version = f'_V{V}'
 
 # --- Stime di VWC da SSM in situ: configurazione da usare (righe della tabella VWC_insitu_stazioni) ---
@@ -55,7 +56,7 @@ DROP_NEGATIVE = True        # scarta le stime di VWC negative (come nello script
 SITES = {
     'Cologne': dict(
         anni=[2015, 2016, 2019],
-        rons=['D37', 'A88', 'D139'],
+        rons=['D37', 'A88', 'D139', 'A15'],
         bpp=[0.12, 0.14],
         campaign=lambda anno: ("/home/rossi/VWC/SARSense", "SARSense") if anno == 2019
                               else ("/home/rossi/VWC/ICOS_field", "ICOS"),
@@ -71,7 +72,7 @@ SITES = {
     ),
     'ApulianTav': dict(
         anni=[2017, 2022],
-        rons=['A146', 'D124'],
+        rons=['A146', 'D124', 'A44'],
         bpp=[0.1, 0.12],
         campaign=lambda anno: ("/home/rossi/VWC/SARAGRI", "SARAGRI") if anno == 2022
                               else ("/home/rossi/VWC/SENSAGRI", "SENSAGRI"),
@@ -111,8 +112,8 @@ OUT_DIR = f"{INSITU_ROOT}/confronto_campi_{FLAG}_smooth_{SMOOTH_WIND}/{SITO}_{DO
 FS = 20
 FW = 'bold'
 COLORS = {'D37': 'tab:blue', 'A88': 'tab:red', 'D139': 'tab:green',
-          'A146': 'tab:purple', 'D124': 'tab:orange'}
-MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A146': 'D', 'D124': 'v'}
+          'A146': 'tab:purple', 'D124': 'tab:orange', 'A44': 'tab:olive', 'A15': 'tab:pink'}
+MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A146': 'D', 'D124': 'v', 'A44': '<', 'A15': '>'}
 MARKER_LIST = ['o', 's', '^', 'D', 'v', 'P', 'X', '*']
 
 ############################################
@@ -241,7 +242,7 @@ def load_pairs(cfg, anno, ron, bpp):
     """Coppie S1 - in situ del confronto multi-anno: field_id, date_vwc, VWC_S1, date_biom, biom_value."""
     orbita, track = re.match(r"([a-zA-Z])(\d+)", ron).groups()
     root, source = cfg['campaign'](anno)
-    path = f"{root}/fieldscale_{anno}_{SENS}_{orbita}{track}_{bpp}/data_for_regression.xlsx"
+    path = f"{root}/fieldscale_{anno}_{SENS}_{orbita}{track}_{bpp}/data_for_regression_{TYPE}.xlsx"
     if not os.path.exists(path):
         print(f"  mancante: {path}")
         return None, source
@@ -525,7 +526,7 @@ for bpp, T in TRIP.groupby('bpp'):
                 src = d['SOURCE'].iloc[0]
                 plot_pooled(d, 'station', 'RON', c['xlabel'], c['ylabel'],
                             f'{SITO} - {cname} - bpp: {bpp} - {anno} ({src})',
-                            f'{OUT_DIR}/{cname}_{SITO}_{anno}_bpp_{bpp}.png')
+                            f'{OUT_DIR}/{cname}_{SITO}_{anno}_bpp_{bpp}_{TYPE}.png')
 
         # tutti gli anni: colore = anno, simbolo = orbita
         summary.append({'confronto': cname, **metrics(d_all['x'].values, d_all['y'].values, 'ALL')})
@@ -535,9 +536,9 @@ for bpp, T in TRIP.groupby('bpp'):
             anni_in = sorted(d_all['ANNO'].unique())
             plot_pooled(d_all, 'ANNO', 'RON', c['xlabel'], c['ylabel'],
                         f'{SITO} - {cname} - bpp: {bpp} - all years ({"+".join(map(str, anni_in))})',
-                        f'{OUT_DIR}/{cname}_{SITO}_allyears_bpp_{bpp}.png')
+                        f'{OUT_DIR}/{cname}_{SITO}_allyears_bpp_{bpp}_{TYPE}.png')
 
-    with pd.ExcelWriter(f'{OUT_DIR}/confronto_VWC_insitu_{SITO}_bpp_{bpp}.xlsx') as xw:
+    with pd.ExcelWriter(f'{OUT_DIR}/confronto_VWC_insitu_{SITO}_bpp_{bpp}_{TYPE}.xlsx') as xw:
         pd.DataFrame(summary).round(4).to_excel(xw, sheet_name='metrics', index=False)
         T.to_excel(xw, sheet_name='terne', index=False)
         pd.DataFrame(dict(parametro=['FLAG', 'SMOOTH_WIND', 'DOWNSAMP', 'N_PIX', 'MIN_DIST_EDGE_M',

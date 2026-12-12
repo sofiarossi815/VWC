@@ -189,15 +189,16 @@ def dedup_matches(df, date_col):
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
-ANNO = 2019
+import sys
+ANNO = int(sys.argv[1]) if len(sys.argv) > 1 else 2019   # anno da riga di comando (default 2019 = SARSense)
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
 POL = 'VV'
-RONs = ['D37', 'A88', 'D139']
+RONs = ['D37', 'A88', 'D139', 'A15']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-bpp_list = [0.12, 0.14]
-TYPE = 'merged'
+bpp_list = [0.12]
+TYPE = '250m_sm_avg'
 flag_field_scale = 1
 flag_field_scale_VWC = 1
 V = 18
@@ -338,8 +339,8 @@ else:
 
 all_regr = {}   # (bpp, RON) -> df_finale
 ts_store = {}   # (bpp, RON) -> dati per serie temporale
-COLORS = {'D37': 'tab:blue', 'A88': 'tab:red', 'D139': 'tab:green'}
-MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^'}
+COLORS = {'D37': 'tab:blue', 'A88': 'tab:red', 'D139': 'tab:green', 'A15': 'tab:pink'}
+MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A15': '>'}
 
 COLS_REGR = ['Field_ID', 'date_vwc', 'VWC', 'date_biom', 'biom_value', 'days_difference']
 COLS_REGR_VAL = ['Field_ID', 'date_val', 'VWC_Val', 'date_biom', 'biom_value', 'days_difference']
@@ -370,13 +371,22 @@ for RON in RONs:
 
         if flag_field_scale_VWC == 1:
             df_VWC = get_VWC_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, orbit_str, track_str, bpp, SENS, V, TYPE)
+            if df_VWC is None or df_VWC.empty:
+                print(f"[SKIP] nessuna mappa VWC {TYPE} V{V} nel DB per {ANNO} {ORBITA}{TRACK} bpp={bpp}")
+                continue
             df_VWC_Val = get_VWC_optical_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, 'U', '0', "Val", "all")
             df_SSM = concat_and_dedup(df_prec = df_SSM)
             print(f"df_VWC: {df_VWC.shape} - df_VWC_Val: {df_VWC_Val.shape}")
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
+            # Indici dei campi sulla griglia del VWC (250 m: nearest = sottopixel centrale); il resto resta a 100 m
+            crop_raster_VWC, pix_VWC = crop_raster_to_grid(crop_raster_path, df_VWC['filepath'].iloc[0])
+            pix_VWC.to_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx", index=False)
             VWC_stack_Val = load_stack_from_df(df_VWC_Val, "VWC_Val")
-            SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, VWC_stack, out_dir_VWC, f"VWC_{bpp}", ANNO, ORBITA, TRACK)
-            SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, VWC_stack_Val, out_dir_VWC, "VWC_Val", ANNO, ORBITA, TRACK)
+            SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster_VWC, VWC_stack, out_dir_VWC, f"VWC_{bpp}_{TYPE}", ANNO, ORBITA, TRACK)
+            # CWC S2 alla stessa risoluzione del VWC SAR (250 m: media 3x3 come per il SAR)
+            val_c, val_agg = stack_to_vwc_grid(VWC_stack_Val, df_VWC['filepath'].iloc[0])
+            SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster_VWC if val_agg else crop_raster,
+                                               val_c, out_dir_VWC, f"VWC_Val_{TYPE}", ANNO, ORBITA, TRACK)
 
         if flag_field_scale == 1:
             vh_stack = load_stack_from_df(df_vh, "VH")
@@ -392,12 +402,12 @@ for RON in RONs:
         # ----------- RESULTS ANALYSIS -------------
         ############################################
         sfx = f"fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx"
-        df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_mean_{sfx}")
-        df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_stds_{sfx}")
-        df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_nan_{sfx}")
-        df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_invalid_{sfx}")
+        df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_mean_{sfx}")
+        df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_stds_{sfx}")
+        df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_nan_{sfx}")
+        df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_invalid_{sfx}")
 
-        df_mean_VWC_Val = pd.read_excel(f"{out_dir_VWC}/VWC_Val_mean_{sfx}")
+        df_mean_VWC_Val = pd.read_excel(f"{out_dir_VWC}/VWC_Val_{TYPE}_mean_{sfx}")
 
         df_mean_VV = pd.read_excel(f"{out_dir}/VV_mean_{sfx}")
         df_mean_VHVV = pd.read_excel(f"{out_dir}/VHVV_mean_{sfx}")
@@ -515,8 +525,8 @@ for RON in RONs:
                     'n_pixels': n_pix
                 })
 
-        pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}.xlsx', index=False)
-        pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}.xlsx', index=False)
+        pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
+        pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
 
         # Asse temporale ordinato
         date_cols_datetime = pd.to_datetime(date_cols_filtered, format='%Y%m%d')
@@ -571,10 +581,13 @@ for RON in RONs:
             print(f"Nessuna corrispondenza SAR-in situ entro {t_days} ({RON}, bpp {bpp}).")
             df_finale = pd.DataFrame(columns=COLS_REGR)
 
-        df_finale.to_excel(f'{out_dir}/data_for_regression.xlsx')
+        # Purezza dei pixel del campo sulla griglia del VWC (solo informativa)
+        _pix = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") if os.path.exists(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") else None
+        df_finale = add_purity(df_finale, 'Field_ID', _pix, dict(zip(crop_shape['Field_ID'], crop_shape['RASTER_ID'])))
+        df_finale.to_excel(f'{out_dir}/data_for_regression_{TYPE}.xlsx')
         # Copia nella cartella con la versione (letta da explore_multicampaign_VWC):
         # quella senza versione viene sovrascritta a ogni run
-        df_finale.to_excel(f'{out_dir_VWC}/data_for_regression.xlsx')
+        df_finale.to_excel(f'{out_dir_VWC}/data_for_regression_{TYPE}.xlsx')
         save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV.xlsx')
         all_regr[(bpp, RON)] = df_finale.copy()
 
@@ -603,7 +616,7 @@ for RON in RONs:
             plt.setp(ax_lin.get_yticklabels(), fontweight=FW)
             if ax_lin.get_legend_handles_labels()[0]:
                 ax_lin.legend(fontsize=FS, prop={'weight': FW})
-            fig_lin.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}.png')
+            fig_lin.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}_{TYPE}.png')
             plt.close(fig_lin)
         else:
             print(f"Punti insufficienti per la regressione SAR-in situ ({len(df_finale)}).")
@@ -657,7 +670,7 @@ for RON in RONs:
             df_finale_val = pd.DataFrame(columns=COLS_REGR_VAL)
             print("Nessuna corrispondenza trovata per VWC_Val interpolato.")
 
-        df_finale_val.to_excel(f'{out_dir}/data_for_regression_VWC_Val_interp.xlsx')
+        df_finale_val.to_excel(f'{out_dir}/data_for_regression_VWC_Val_interp_{TYPE}.xlsx')
 
         if len(df_finale_val) > 2:
             xv = pd.to_numeric(df_finale_val['biom_value'], errors='coerce').values
@@ -668,8 +681,8 @@ for RON in RONs:
             ax_lin_val.scatter(xv, yv)
             ax_lin_val.plot(x_line_val, y_line_val, color='orange', linestyle='--', alpha=0.7, lw=2)
             ax_lin_val.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
-            ax_lin_val.set_ylabel('VWC ottico (S2 interpolato - Valencia)', fontsize=FS, fontweight=FW)
-            fig_lin_val.suptitle(f'VWC_Val interp (S2) vs biomassa in situ - {t_days_val}', fontsize=FS, fontweight=FW, y=0.96)
+            ax_lin_val.set_ylabel('CWC ottico (S2 interpolato - Valencia)', fontsize=FS, fontweight=FW)
+            fig_lin_val.suptitle(f'CWC S2 (Valencia, interp.) vs VWC in situ - {t_days_val}', fontsize=FS, fontweight=FW, y=0.96)
             if len(x_out_val) > 0:
                 ax_lin_val.scatter(x_out_val, y_out_val, color='red', marker='x', s=50, label='Outliers (>2s)', zorder=10)
             ax_lin_val.text(0.05, 0.95, stats_text_val, transform=ax_lin_val.transAxes, fontsize=FS-6,
@@ -682,7 +695,7 @@ for RON in RONs:
             plt.setp(ax_lin_val.get_yticklabels(), fontweight=FW)
             if ax_lin_val.get_legend_handles_labels()[0]:
                 ax_lin_val.legend(fontsize=FS, prop={'weight': FW})
-            fig_lin_val.savefig(f'{out_fig}/regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}.png')
+            fig_lin_val.savefig(f'{out_fig}/regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}_{TYPE}.png')
             plt.close(fig_lin_val)
             print(f"Salvato: regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}.png ({len(df_finale_val)} punti)")
         else:
@@ -705,10 +718,10 @@ for RON in RONs:
         if len(merged_opt_s1) > 2:
             density_plot_regression(
                 merged_opt_s1['VWC_opt'], merged_opt_s1['VWC_S1'],
-                xlabel='VWC from S2 (interpolated)',
+                xlabel='CWC from S2 (interpolated)',
                 ylabel='VWC SAR (S1)',
-                title=f'VWC from S2 vs SAR - bpp {bpp} - {ORBITA}{TRACK}',
-                out_path=f'{out_fig}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}.png'
+                title=f'CWC from S2 vs VWC SAR - bpp {bpp} - {ORBITA}{TRACK}',
+                out_path=f'{out_fig}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png'
             )
         else:
             print(f"ATTENZIONE: sovrapposizione VWC_opt/VWC_S1 insufficiente per bpp={bpp}/{ORBITA}{TRACK}.")
@@ -777,7 +790,7 @@ for RON in RONs:
 
             if val_values.size > 0:
                 l_val, = ax1_twin.plot(val_dates, val_values, color='orange', marker='^', linestyle='-',
-                                       linewidth=3, label='VWC Valencia (opt)')
+                                       linewidth=3, label='CWC from S2 (Valencia)')
                 lines_1.append(l_val)
 
             if not df_biom_i.empty:
@@ -786,7 +799,7 @@ for RON in RONs:
                 lines_1.append(l_biom)
 
             axr1.set_ylabel('VH/VV [ratio]', color='red', fontsize=FS, fontweight=FW)
-            ax1_twin.set_ylabel('VWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
+            ax1_twin.set_ylabel('VWC/CWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
 
             l3, = axr2.plot(date_axis_datetime, df_mean_VV[date_cols_filtered_sorted].iloc[i],
                             color='blue', marker='s', linestyle='-', linewidth=3, label='VV')
@@ -811,7 +824,7 @@ for RON in RONs:
                        prop={'weight': FW, 'size': FS})
             fig.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK}', fontsize=FS, fontweight=FW)
             fig.subplots_adjust(top=0.92, right=0.65, left=0.1, bottom=0.15)
-            fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png')
+            fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png')
             plt.close(fig)
 
             # --- Grafico semplice: VWC SAR, ottico, in situ ---
@@ -822,7 +835,7 @@ for RON in RONs:
 
             if val_values.size > 0:
                 l_opt_s, = ax_vwc.plot(val_dates, val_values, color='darkorange', marker='^', linestyle='-',
-                                       linewidth=3, label='VWC from S2')
+                                       linewidth=3, label='CWC from S2')
                 lines_simple.append(l_opt_s)
 
             if not df_biom_i.empty:
@@ -830,7 +843,7 @@ for RON in RONs:
                                         color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
                 lines_simple.append(l_biom_s)
 
-            ax_vwc.set_ylabel('VWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
+            ax_vwc.set_ylabel('VWC/CWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
             ax_vwc.set_xlabel('Data', fontsize=18, fontweight=FW)
             ax_vwc.set_xticks(date_axis_datetime)
             ax_vwc.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
@@ -842,7 +855,7 @@ for RON in RONs:
             fig_vwc.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp} - {ORBITA}{TRACK}',
                              fontsize=FS, fontweight=FW, y=0.97)
             fig_vwc.subplots_adjust(top=0.88, bottom=0.22, left=0.1, right=0.97)
-            fig_vwc.savefig(f'{out_fig}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png',
+            fig_vwc.savefig(f'{out_fig}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png',
                             dpi=200, bbox_inches='tight')
             plt.close(fig_vwc)
 
@@ -890,6 +903,6 @@ for bpp in bpp_list:
     ax_c.legend(loc='lower right', prop={'weight': FW, 'size': FS})
     fig_c.suptitle(f'bpp: {bpp} - {"+".join(RONs)} - {t_days} - {ANNO}',
                    fontsize=FS, fontweight=FW, y=0.96)
-    fig_c.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{"_".join(RONs)}_{t_days}.png',
+    fig_c.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{"_".join(RONs)}_{t_days}_{TYPE}.png',
                   dpi=200, bbox_inches='tight')
     plt.close(fig_c)

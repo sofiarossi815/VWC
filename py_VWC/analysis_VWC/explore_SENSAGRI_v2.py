@@ -79,16 +79,16 @@ def save_vhvv_regression(lista, out_path):
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "ApulianTav"
-ANNI = [  2017, 2018]
+ANNI = [2017, 2018]
 M_INIZIO = 1
 M_FINE = 9
 SENS = 'S1'
 POL = 'VV'
-RONs = ['A146', 'D124']
+RONs = ['A146', 'D124', 'A44']
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
-bpp_list = [0.1,0.12]
+bpp_list = [0.1]
 
-TYPE = 'merged'
+TYPE = '250m_sm_avg'
 V = 18
 version = f'_V{V}'
 
@@ -131,6 +131,7 @@ for ANNO in ANNI:
     SENSAGRI_get_field_scale_info_fast(df_VWC_opt, crop_shape, crop_raster, VWC_opt_stack,
                                         out_dir_vwc_opt, "VWC_opt", ANNO, ORBIT_S2, TRACK_S2)
 
+    OPT_PARAM = {}   # TYPE -> nome del file del CWC S2 sulla griglia del VWC SAR
     for RON in RONs:
         match = re.match(r"([a-zA-Z])(\d+)", RON)
         ORBITA = match.group(1)
@@ -140,6 +141,9 @@ for ANNO in ANNI:
         print(f"{RON}-> ORB : {ORBITA}, TRACK : {TRACK}")
         for bpp in bpp_list:
             df_VWC = get_VWC_data(DB_NAME, SITO, ANNO, M_INIZIO, M_FINE, orbit_str, track_str, bpp, SENS, V, TYPE)
+            if df_VWC is None or df_VWC.empty:
+                print(f"[SKIP] nessuna mappa VWC {TYPE} V{V} nel DB per {ANNO} {ORBITA}{TRACK} bpp={bpp}")
+                continue
             print(df_VWC)
 
             ############################################
@@ -157,13 +161,23 @@ for ANNO in ANNI:
 
 
             VWC_stack = load_stack_from_df(df_VWC, "VWC")
+            # Indici dei campi sulla griglia del VWC (250 m: nearest = sottopixel centrale); il resto resta a 100 m
+            crop_raster_VWC, pix_VWC = crop_raster_to_grid(crop_raster_path, df_VWC['filepath'].iloc[0])
+            pix_VWC.to_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx", index=False)
             df_vv, df_vh, df_shape, df_raster, df_SSM, df_inc, df_text = get_filtered_data(DB_NAME, SITO, ANNO, M_INIZIO,M_FINE, ORBITA, TRACK, MASKED, SENS)
             df_SSM = concat_and_dedup(df_prec = df_SSM)
             vh_stack = load_stack_from_df(df_vh, "VH")
             vv_stack = load_stack_from_df(df_vv, "VV")
             vhvv_stack = vh_stack/vv_stack
             ssm_stack = load_stack_from_df(df_SSM, "SSM")
-            SENSAGRI_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, VWC_stack, out_dir, f"VWC_{bpp}", ANNO, ORBITA, TRACK)
+            # CWC S2 alla stessa risoluzione del VWC SAR (250 m: media 3x3 come per il SAR), una volta per anno
+            if TYPE not in OPT_PARAM:
+                opt_c, opt_agg = stack_to_vwc_grid(VWC_opt_stack, df_VWC['filepath'].iloc[0])
+                OPT_PARAM[TYPE] = f"VWC_opt_{TYPE}" if opt_agg else "VWC_opt"
+                if opt_agg:
+                    SENSAGRI_get_field_scale_info_fast(df_VWC_opt, crop_shape, crop_raster_VWC, opt_c, out_dir_vwc_opt, OPT_PARAM[TYPE], ANNO, ORBIT_S2, TRACK_S2)
+            opt_param = OPT_PARAM[TYPE]
+            SENSAGRI_get_field_scale_info_fast(df_vh, crop_shape, crop_raster_VWC, VWC_stack, out_dir, f"VWC_{bpp}_{TYPE}", ANNO, ORBITA, TRACK)
             SENSAGRI_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, vhvv_stack, out_dir, f"VHVV", ANNO, ORBITA, TRACK)
             SENSAGRI_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, vv_stack, out_dir, f"VV", ANNO, ORBITA, TRACK)
             SENSAGRI_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, ssm_stack, out_dir, f"SSM", ANNO, ORBITA, TRACK)
@@ -171,10 +185,10 @@ for ANNO in ANNI:
             ############################################
             # ----------- RESULTS ANALYSIS -------------
             ############################################
-            df_mean_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_mean_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
-            df_stds_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_stds_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
-            df_nan_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_nan_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
-            df_invalid_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_invalid_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
+            df_mean_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_mean_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
+            df_stds_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_stds_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
+            df_nan_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_nan_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
+            df_invalid_VWC = pd.read_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_invalid_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
 
             df_mean_VV = pd.read_excel(f"{out_dir}/VV_mean_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
             df_stds_VV = pd.read_excel(f"{out_dir}/VV_stds_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
@@ -192,7 +206,7 @@ for ANNO in ANNI:
             df_invalid_SSM = pd.read_excel(f"{out_dir}/SSM_invalid_fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx")
 
             # Dato ottico field-scale
-            df_mean_VWC_opt = pd.read_excel(f"{out_dir_vwc_opt}/VWC_opt_mean_fieldscale_{ANNO}_{ORBIT_S2}{TRACK_S2}.xlsx")
+            df_mean_VWC_opt = pd.read_excel(f"{out_dir_vwc_opt}/{opt_param}_mean_fieldscale_{ANNO}_{ORBIT_S2}{TRACK_S2}.xlsx")
 
 
             df_pixels = df_mean_VV[['Ref', 'n_pixels']].copy()
@@ -392,8 +406,11 @@ for ANNO in ANNI:
             df_finale['CROP'] = df_finale['Original_Ref'].astype(str).str.strip().str.lower().map(crop_by_ref)
             # Coppie salvate anche nella cartella con la versione (letta da explore_multicampaign_VWC):
             # quella senza versione viene sovrascritta a ogni run
-            df_finale.to_excel(f'{out_dir}/data_for_regression.xlsx', index=False)
-            df_finale.to_excel(f'{out_dir_VWC}/data_for_regression.xlsx', index=False)
+            # Purezza dei pixel del campo sulla griglia del VWC (solo informativa)
+            _pix = pd.read_excel(f"{out_dir}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") if os.path.exists(f"{out_dir}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") else None
+            df_finale = add_purity(df_finale, 'Original_Ref', _pix, dict(zip(crop_shape['Ref'], crop_shape['id'])))
+            df_finale.to_excel(f'{out_dir}/data_for_regression_{TYPE}.xlsx', index=False)
+            df_finale.to_excel(f'{out_dir_VWC}/data_for_regression_{TYPE}.xlsx', index=False)
             save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV.xlsx')
 
             # ---- Calcolo la regressione (senza le colture in EXCLUDE_CROPS) ----
@@ -448,7 +465,7 @@ for ANNO in ANNI:
                             bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.92,
                                       edgecolor='gray', linewidth=1.2))
 
-                fig_lin.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}.png',
+                fig_lin.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}_{TYPE}.png',
                                 dpi=200, bbox_inches='tight')
                 plt.close(fig_lin)
             else:
@@ -480,9 +497,9 @@ for ANNO in ANNI:
                     ax_os.scatter(xo_out, yo_out, color='red', marker='x', s=70, linewidths=2,
                                   label='Outliers (>2s)', zorder=10)
 
-                ax_os.set_xlabel('VWC Ottico (S2, interpolato su date S1)', fontsize=FS, fontweight=FW)
+                ax_os.set_xlabel('CWC ottico (S2, interpolato su date S1)', fontsize=FS, fontweight=FW)
                 ax_os.set_ylabel('VWC SAR (S1)', fontsize=FS, fontweight=FW)
-                fig_os.suptitle(f'VWC Ottico vs SAR - bpp {bpp} - {ORBITA}{TRACK}', fontsize=FS, fontweight=FW, y=0.96)
+                fig_os.suptitle(f'CWC ottico (S2) vs VWC SAR - bpp {bpp} - {ORBITA}{TRACK}', fontsize=FS, fontweight=FW, y=0.96)
 
                 global_max_os = max(np.nanmax(merged_opt_s1['VWC_opt'].values), np.nanmax(merged_opt_s1['VWC_S1'].values))
                 ax_os.set_xlim([0, global_max_os + 0.5])
@@ -502,7 +519,7 @@ for ANNO in ANNI:
                           bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.92,
                                     edgecolor='gray', linewidth=1.2))
 
-                fig_os.savefig(f'{out_fig}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}.png',
+                fig_os.savefig(f'{out_fig}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png',
                               dpi=200, bbox_inches='tight')
                 plt.close(fig_os)
             else:
@@ -554,7 +571,7 @@ for ANNO in ANNI:
                                       .drop_duplicates(subset=['Original_Ref', 'date_biom'], keep='first')
                                       .reset_index(drop=True))
 
-                df_finale_opt.to_excel(f'{out_dir}/data_for_regression_VWC_opt.xlsx')
+                df_finale_opt.to_excel(f'{out_dir}/data_for_regression_VWC_opt_{TYPE}.xlsx')
 
                 # FIX: forza dtype numerico prima di calc_stats_std
                 df_finale_opt['VWC_opt'] = pd.to_numeric(df_finale_opt['VWC_opt'], errors='coerce')
@@ -578,8 +595,8 @@ for ANNO in ANNI:
                                            label='Outliers (>2s)', zorder=10)
 
                     ax_lin_opt.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
-                    ax_lin_opt.set_ylabel('VWC ottico (S2 interpolato)', fontsize=FS, fontweight=FW)
-                    fig_lin_opt.suptitle(f'VWC ottico vs in situ - {ORBITA}{TRACK} - {t_days}', fontsize=FS, fontweight=FW, y=0.96)
+                    ax_lin_opt.set_ylabel('CWC ottico (S2 interpolato)', fontsize=FS, fontweight=FW)
+                    fig_lin_opt.suptitle(f'CWC ottico (S2) vs VWC in situ - {ORBITA}{TRACK} - {t_days}', fontsize=FS, fontweight=FW, y=0.96)
 
                     global_max_opt = max(np.nanmax(df_finale_opt['biom_value'].values), np.nanmax(df_finale_opt['VWC_opt'].values))
                     ax_lin_opt.set_xlim([0, global_max_opt + 0.5])
@@ -599,7 +616,7 @@ for ANNO in ANNI:
                                     bbox=dict(boxstyle='round,pad=0.5', facecolor='white', alpha=0.92,
                                               edgecolor='gray', linewidth=1.2))
 
-                    fig_lin_opt.savefig(f'{out_fig}/regress_VWC_opt_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}.png',
+                    fig_lin_opt.savefig(f'{out_fig}/regress_VWC_opt_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}_{TYPE}.png',
                                         dpi=200, bbox_inches='tight')
                     plt.close(fig_lin_opt)
                 else:
@@ -658,7 +675,7 @@ for ANNO in ANNI:
                     s_opt_plot = pd.to_numeric(row_opt_i.iloc[0][date_cols_filtered_sorted], errors='coerce')
                     if s_opt_plot.notna().any():
                         l_opt, = ax1_twin.plot(date_axis_datetime, s_opt_plot.values,
-                                               color='darkorange', marker='^', linestyle='-', linewidth=3, label='VWC ottico (S2)')
+                                               color='darkorange', marker='^', linestyle='-', linewidth=3, label='CWC ottico (S2)')
                         lines_1.append(l_opt)
 
                 # Biomassa in situ
@@ -676,7 +693,7 @@ for ANNO in ANNI:
                         lines_1.append(l_biom)
 
                 axr1.set_ylabel('VH/VV [ratio]', color='red', fontsize=FS, fontweight=FW)
-                ax1_twin.set_ylabel('VWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
+                ax1_twin.set_ylabel('VWC/CWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
 
                 # --- PLOT 2: VV e SSM (SATELLITE) ---
                 l3, = axr2.plot(date_axis_datetime, df_mean_VV[date_cols_filtered_sorted].iloc[i],
@@ -707,7 +724,7 @@ for ANNO in ANNI:
                 fig.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK}', fontsize=FS, fontweight=FW)
                 fig.subplots_adjust(top=0.92, right=0.65, left=0.1, bottom=0.18)
                 #plt.show()
-                fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png')
+                fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png')
                 plt.close(fig)
 
                 # ------------------------------------------------------------------
@@ -722,7 +739,7 @@ for ANNO in ANNI:
 
                 if s_opt_plot is not None and s_opt_plot.notna().any():
                     l_opt_s, = ax_vwc.plot(date_axis_datetime, s_opt_plot.values,
-                                           color='darkorange', marker='^', linestyle='-', linewidth=3, label='VWC ottico (S2)')
+                                           color='darkorange', marker='^', linestyle='-', linewidth=3, label='CWC ottico (S2)')
                     lines_simple.append(l_opt_s)
 
                 if not df_biom_i.empty:
@@ -730,7 +747,7 @@ for ANNO in ANNI:
                                             color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
                     lines_simple.append(l_biom_s)
 
-                ax_vwc.set_ylabel('VWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
+                ax_vwc.set_ylabel('VWC/CWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
                 ax_vwc.set_xlabel('Data', fontsize=FS, fontweight=FW)
                 ax_vwc.set_xticks(date_axis_datetime)
                 ax_vwc.set_xticklabels(date_axis_datetime, fontsize=FS, fontweight=FW)
@@ -746,6 +763,6 @@ for ANNO in ANNI:
                 fig_vwc.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp} - {ORBITA}{TRACK}',
                                   fontsize=FS, fontweight=FW, y=0.97)
                 fig_vwc.subplots_adjust(top=0.88, bottom=0.22, left=0.1, right=0.97)
-                fig_vwc.savefig(f'{out_fig}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png',
+                fig_vwc.savefig(f'{out_fig}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png',
                                 dpi=200, bbox_inches='tight')
                 plt.close(fig_vwc)
