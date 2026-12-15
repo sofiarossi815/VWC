@@ -33,6 +33,12 @@ import datetime
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
+# (V19) argomenti opzionali, come nel main: python merge_VWC_from_cycles.py SITO [ANNI=2017,2019] [RONS=D37,A88]
+#       [BPP=0.12] [VERSION=_V18]; senza argomenti valgono i valori scritti sotto
+_cli = sys.argv[1:]
+if _cli and '=' not in _cli[0]:
+    SITO = _cli[0]
+_cli_kv = dict(a.split('=', 1) for a in _cli if '=' in a)
 M_INIZIO = 1
 M_FINE = 12
 SENS = 'S1'
@@ -70,7 +76,16 @@ if SENS == 'SAO1':
 
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 
-version = '_V18'
+version = '_V19'
+if 'ANNI' in _cli_kv:
+    ANNI = [int(a) for a in _cli_kv['ANNI'].split(',')]
+if 'RONS' in _cli_kv:
+    RONs = _cli_kv['RONS'].split(',')
+if 'BPP' in _cli_kv:
+    bpp_list = [float(b) for b in _cli_kv['BPP'].split(',')]
+if 'VERSION' in _cli_kv:
+    version = _cli_kv['VERSION']
+print(f"merge: SITO={SITO} version={version} ANNI={ANNI} RONs={RONs} bpp={bpp_list}")
 
 '''
 Regole del merge (per ogni pixel e data, quando entrambi i cicli hanno la data):

@@ -205,6 +205,12 @@ V = 18
 version = f'_V{V}'
 
 sel_crops = ['Winter cereals', 'Spring cereals']   # usato solo per il 2019
+# Gruppi di colture analizzati separatamente nel 2019 (nomi come nella colonna CROP dello shapefile).
+# Il gruppo base (cereali) mantiene i nomi dei file di sempre (letti da explore_multicampaign_VWC);
+# gli altri hanno il suffisso _{gruppo} nei file e le figure in {out_fig}/{gruppo}.
+GRUPPO_BASE = 'cereals'
+GRUPPI_2019 = {GRUPPO_BASE: sel_crops, 'corn': ['Maize'], 'sugar_beet': ['Sugar beet']}
+GRUPPI = GRUPPI_2019 if ANNO == 2019 else {GRUPPO_BASE: sel_crops}   # altri anni: solo il campo ICOS
 mese_inizio = 3
 mese_fine = 9
 t_days = '5 days'          # tolleranza match SAR - in situ
@@ -337,8 +343,8 @@ else:
     fig_ins.savefig(f'{out_fig}/insitu_VWC_SSM_ICOS_{ANNO}_{crop_tag}.png', dpi=200, bbox_inches='tight')
     plt.close(fig_ins)
 
-all_regr = {}   # (bpp, RON) -> df_finale
-ts_store = {}   # (bpp, RON) -> dati per serie temporale
+all_regr = {}   # (gruppo, bpp, RON) -> df_finale
+ts_store = {}   # (gruppo, bpp, RON) -> dati per serie temporale
 COLORS = {'D37': 'tab:blue', 'A88': 'tab:red', 'D139': 'tab:green', 'A15': 'tab:pink'}
 MARKERS = {'D37': 'o', 'A88': 's', 'D139': '^', 'A15': '>'}
 
@@ -398,511 +404,521 @@ for RON in RONs:
             SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, vv_stack, out_dir, "VV", ANNO, ORBITA, TRACK)
             SARSense_get_field_scale_info_fast(df_vh, crop_shape, crop_raster, ssm_stack, out_dir, "SSM", ANNO, ORBITA, TRACK)
 
-        ############################################
-        # ----------- RESULTS ANALYSIS -------------
-        ############################################
-        sfx = f"fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx"
-        df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_mean_{sfx}")
-        df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_stds_{sfx}")
-        df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_nan_{sfx}")
-        df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_invalid_{sfx}")
+        # Analisi separata per gruppo di colture (2019: cereali, mais, barbabietola).
+        # Le estrazioni sopra contengono tutti i campi: qui cambia solo la selezione.
+        for gruppo, sel_g in GRUPPI.items():
+            gtag = '' if gruppo == GRUPPO_BASE else f'_{gruppo}'   # cereali: nomi file invariati
+            out_fig_g = out_fig if not gtag else f'{out_fig}/{gruppo}'
+            os.makedirs(out_fig_g, exist_ok=True)
+            print(f'===== {RON} bpp {bpp} - gruppo: {gruppo} ({sel_g}) =====')
 
-        df_mean_VWC_Val = pd.read_excel(f"{out_dir_VWC}/VWC_Val_{TYPE}_mean_{sfx}")
+            ############################################
+            # ----------- RESULTS ANALYSIS -------------
+            ############################################
+            sfx = f"fieldscale_{ANNO}_{ORBITA}{TRACK}.xlsx"
+            df_mean_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_mean_{sfx}")
+            df_stds_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_stds_{sfx}")
+            df_nan_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_nan_{sfx}")
+            df_invalid_VWC = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_invalid_{sfx}")
 
-        df_mean_VV = pd.read_excel(f"{out_dir}/VV_mean_{sfx}")
-        df_mean_VHVV = pd.read_excel(f"{out_dir}/VHVV_mean_{sfx}")
-        df_mean_SSM = pd.read_excel(f"{out_dir}/SSM_mean_{sfx}")
+            df_mean_VWC_Val = pd.read_excel(f"{out_dir_VWC}/VWC_Val_{TYPE}_mean_{sfx}")
 
-        sns.set_theme(style="whitegrid")
-        df_pixels = df_mean_VV[['RASTER_ID', 'n_pixels']].copy()
+            df_mean_VV = pd.read_excel(f"{out_dir}/VV_mean_{sfx}")
+            df_mean_VHVV = pd.read_excel(f"{out_dir}/VHVV_mean_{sfx}")
+            df_mean_SSM = pd.read_excel(f"{out_dir}/SSM_mean_{sfx}")
 
-        dataframes = {
-            "VWC_mean": df_mean_VWC,
-            "VWC_std": df_stds_VWC,
-            "VV": df_mean_VV,
-            "VHVV": df_mean_VHVV,
-            "SSM": df_mean_SSM,
-            "VWC_inv": df_invalid_VWC,
-            "VWC_nan": df_nan_VWC
-        }
+            sns.set_theme(style="whitegrid")
+            df_pixels = df_mean_VV[['RASTER_ID', 'n_pixels']].copy()
 
-        # 1. Intersezione temporale (solo le date presenti in tutti i dataframe)
-        date_sets = []
-        for df in dataframes.values():
-            dates = {str(c) for c in df.columns if str(c).isdigit() and len(str(c)) == 8}
-            date_sets.append(dates)
-        sorted_common_dates = sorted(set.intersection(*date_sets))
-        print(f"Date comuni S1/VWC/SSM: {len(sorted_common_dates)}")
+            dataframes = {
+                "VWC_mean": df_mean_VWC,
+                "VWC_std": df_stds_VWC,
+                "VV": df_mean_VV,
+                "VHVV": df_mean_VHVV,
+                "SSM": df_mean_SSM,
+                "VWC_inv": df_invalid_VWC,
+                "VWC_nan": df_nan_VWC
+            }
 
-        # Date S2 (ottico) e colonne temporali in stringa
-        df_mean_VWC_Val.columns = [str(c) if str(c).isdigit() and len(str(c)) == 8 else c for c in df_mean_VWC_Val.columns]
-        df_mean_VWC_Val = df_mean_VWC_Val.loc[:, ~df_mean_VWC_Val.columns.astype(str).str.contains('^Unnamed')]
-        val_date_cols_all = [c for c in df_mean_VWC_Val.columns if str(c).isdigit() and len(str(c)) == 8]
+            # 1. Intersezione temporale (solo le date presenti in tutti i dataframe)
+            date_sets = []
+            for df in dataframes.values():
+                dates = {str(c) for c in df.columns if str(c).isdigit() and len(str(c)) == 8}
+                date_sets.append(dates)
+            sorted_common_dates = sorted(set.intersection(*date_sets))
+            print(f"Date comuni S1/VWC/SSM: {len(sorted_common_dates)}")
 
-        new_order = ['RASTER_ID', 'CROP', 'Field_ID'] + sorted_common_dates + ['n_pixels']
+            # Date S2 (ottico) e colonne temporali in stringa
+            df_mean_VWC_Val.columns = [str(c) if str(c).isdigit() and len(str(c)) == 8 else c for c in df_mean_VWC_Val.columns]
+            df_mean_VWC_Val = df_mean_VWC_Val.loc[:, ~df_mean_VWC_Val.columns.astype(str).str.contains('^Unnamed')]
+            val_date_cols_all = [c for c in df_mean_VWC_Val.columns if str(c).isdigit() and len(str(c)) == 8]
 
-        # 2. Allineamento strutturale + coltura dell'anno analizzato
-        final_dfs = {}
-        for name, df in dataframes.items():
-            df = df.loc[:, ~df.columns.astype(str).str.contains('^Unnamed')]
-            if 'n_pixels' not in df.columns:
-                df = df.merge(df_pixels, on='RASTER_ID', how='left')
-            df.columns = [str(c) if str(c).isdigit() and len(str(c)) == 8 else c for c in df.columns]
-            final_dfs[name] = apply_crop(df[new_order], crop_by_field)
+            new_order = ['RASTER_ID', 'CROP', 'Field_ID'] + sorted_common_dates + ['n_pixels']
 
-        # 3. Selezione dei campi: stessa maschera per TUTTI i dataframe (righe allineate)
-        mask_crop = select_fields(final_dfs["VWC_mean"], crop_by_field, sel_crops)
-        print(final_dfs["VWC_mean"][['RASTER_ID', 'Field_ID', 'CROP']].assign(selezionato=mask_crop))
-        if not mask_crop.any():
-            print(f"ATTENZIONE: nessun campo selezionato per {RON} / bpp {bpp}, salto.")
-            continue
+            # 2. Allineamento strutturale + coltura dell'anno analizzato
+            final_dfs = {}
+            for name, df in dataframes.items():
+                df = df.loc[:, ~df.columns.astype(str).str.contains('^Unnamed')]
+                if 'n_pixels' not in df.columns:
+                    df = df.merge(df_pixels, on='RASTER_ID', how='left')
+                df.columns = [str(c) if str(c).isdigit() and len(str(c)) == 8 else c for c in df.columns]
+                final_dfs[name] = apply_crop(df[new_order], crop_by_field)
 
-        df_mean_VWC, df_stds_VWC, df_nan_VWC, df_invalid_VWC, df_mean_VV, df_mean_VHVV, df_mean_SSM = [
-            final_dfs[k][mask_crop].reset_index(drop=True)
-            for k in ("VWC_mean", "VWC_std", "VWC_nan", "VWC_inv", "VV", "VHVV", "SSM")
-        ]
+            # 3. Selezione dei campi: stessa maschera per TUTTI i dataframe (righe allineate)
+            mask_crop = select_fields(final_dfs["VWC_mean"], crop_by_field, sel_g)
+            print(final_dfs["VWC_mean"][['RASTER_ID', 'Field_ID', 'CROP']].assign(selezionato=mask_crop))
+            if not mask_crop.any():
+                print(f"ATTENZIONE: nessun campo selezionato per {RON} / bpp {bpp}, salto.")
+                continue
 
-        # Date nel periodo di interesse
-        date_cols_filtered = [d for d in sorted_common_dates if mese_inizio <= int(d[4:6]) <= mese_fine]
-        val_date_cols_filtered = [d for d in val_date_cols_all if mese_inizio <= int(d[4:6]) <= mese_fine]
-        date_cols_array = np.array(date_cols_filtered)
-        if not date_cols_filtered:
-            print(f"ATTENZIONE: nessuna data tra mese {mese_inizio} e {mese_fine} per {RON} / bpp {bpp}, salto.")
-            continue
+            df_mean_VWC, df_stds_VWC, df_nan_VWC, df_invalid_VWC, df_mean_VV, df_mean_VHVV, df_mean_SSM = [
+                final_dfs[k][mask_crop].reset_index(drop=True)
+                for k in ("VWC_mean", "VWC_std", "VWC_nan", "VWC_inv", "VV", "VHVV", "SSM")
+            ]
 
-        ############################################
-        # -------- CORRELAZIONI VWC / VHVV / SSM ---
-        ############################################
-        risultati_ssm = []
-        risultati_avanzati = []
+            # Date nel periodo di interesse
+            date_cols_filtered = [d for d in sorted_common_dates if mese_inizio <= int(d[4:6]) <= mese_fine]
+            val_date_cols_filtered = [d for d in val_date_cols_all if mese_inizio <= int(d[4:6]) <= mese_fine]
+            date_cols_array = np.array(date_cols_filtered)
+            if not date_cols_filtered:
+                print(f"ATTENZIONE: nessuna data tra mese {mese_inizio} e {mese_fine} per {RON} / bpp {bpp}, salto.")
+                continue
 
-        for i in range(df_mean_VWC.shape[0]):
-            id_ = df_mean_VWC['RASTER_ID'].iloc[i]
-            n_pix = df_mean_VWC['n_pixels'].iloc[i]
+            ############################################
+            # -------- CORRELAZIONI VWC / VHVV / SSM ---
+            ############################################
+            risultati_ssm = []
+            risultati_avanzati = []
 
-            vwc = pd.to_numeric(df_mean_VWC[date_cols_filtered].iloc[i], errors='coerce').values
-            vhvv = pd.to_numeric(df_mean_VHVV[date_cols_filtered].iloc[i], errors='coerce').values
-            ssm = pd.to_numeric(df_mean_SSM[date_cols_filtered].iloc[i], errors='coerce').values
+            for i in range(df_mean_VWC.shape[0]):
+                id_ = df_mean_VWC['RASTER_ID'].iloc[i]
+                n_pix = df_mean_VWC['n_pixels'].iloc[i]
 
-            mask = ~np.isnan(vwc) & ~np.isnan(vhvv) & ~np.isinf(vhvv) & ~np.isnan(ssm)
-            vwc_f, vhvv_f, ssm_f = vwc[mask], vhvv[mask], ssm[mask]
-            date_f = date_cols_array[mask]
+                vwc = pd.to_numeric(df_mean_VWC[date_cols_filtered].iloc[i], errors='coerce').values
+                vhvv = pd.to_numeric(df_mean_VHVV[date_cols_filtered].iloc[i], errors='coerce').values
+                ssm = pd.to_numeric(df_mean_SSM[date_cols_filtered].iloc[i], errors='coerce').values
 
-            if len(vwc_f) > 3:
-                r_vwc_vhvv, p_vwc_vhvv = pearsonr(vwc_f, vhvv_f)
-                r_vwc_ssm, p_vwc_ssm = pearsonr(vwc_f, ssm_f)
-                r_vhvv_ssm, p_vhvv_ssm = pearsonr(vhvv_f, ssm_f)
+                mask = ~np.isnan(vwc) & ~np.isnan(vhvv) & ~np.isinf(vhvv) & ~np.isnan(ssm)
+                vwc_f, vhvv_f, ssm_f = vwc[mask], vhvv[mask], ssm[mask]
+                date_f = date_cols_array[mask]
 
-                numeratore = r_vwc_vhvv - (r_vwc_ssm * r_vhvv_ssm)
-                denominatore = np.sqrt((1 - r_vwc_ssm**2) * (1 - r_vhvv_ssm**2))
+                if len(vwc_f) > 3:
+                    r_vwc_vhvv, p_vwc_vhvv = pearsonr(vwc_f, vhvv_f)
+                    r_vwc_ssm, p_vwc_ssm = pearsonr(vwc_f, ssm_f)
+                    r_vhvv_ssm, p_vhvv_ssm = pearsonr(vhvv_f, ssm_f)
 
-                if denominatore == 0:
-                    corr_parziale = np.nan
-                    p_parziale = np.nan
-                else:
-                    corr_parziale = numeratore / denominatore
-                    df_stats = len(vwc_f) - 2 - 1
-                    if df_stats > 0 and not np.isnan(corr_parziale) and abs(corr_parziale) < 1.0:
-                        t_stat = corr_parziale * np.sqrt(df_stats / (1 - corr_parziale**2))
-                        p_parziale = 2 * t.sf(np.abs(t_stat), df_stats)
-                    else:
+                    numeratore = r_vwc_vhvv - (r_vwc_ssm * r_vhvv_ssm)
+                    denominatore = np.sqrt((1 - r_vwc_ssm**2) * (1 - r_vhvv_ssm**2))
+
+                    if denominatore == 0:
+                        corr_parziale = np.nan
                         p_parziale = np.nan
+                    else:
+                        corr_parziale = numeratore / denominatore
+                        df_stats = len(vwc_f) - 2 - 1
+                        if df_stats > 0 and not np.isnan(corr_parziale) and abs(corr_parziale) < 1.0:
+                            t_stat = corr_parziale * np.sqrt(df_stats / (1 - corr_parziale**2))
+                            p_parziale = 2 * t.sf(np.abs(t_stat), df_stats)
+                        else:
+                            p_parziale = np.nan
 
-                if r_vwc_vhvv < 0.2:
-                    risultato = analizza_dinamiche_complesse(vwc_f, vhvv_f, date_f, id_, visualizza_isteresi=False)
-                    if risultato is not None:
-                        risultati_avanzati.append(risultato)
+                    if r_vwc_vhvv < 0.2:
+                        risultato = analizza_dinamiche_complesse(vwc_f, vhvv_f, date_f, id_, visualizza_isteresi=False)
+                        if risultato is not None:
+                            risultati_avanzati.append(risultato)
 
-                risultati_ssm.append({
-                    'RASTER_ID': id_,
-                    'n_dates': len(vwc_f),
-                    'corr_standard': r_vwc_vhvv,
-                    'p_standard': p_vwc_vhvv,
-                    'corr_parziale': corr_parziale,
-                    'p_parziale': p_parziale,
-                    'corr_suolo': r_vhvv_ssm,
-                    'p_suolo': p_vhvv_ssm,
-                    'n_pixels': n_pix
-                })
+                    risultati_ssm.append({
+                        'RASTER_ID': id_,
+                        'n_dates': len(vwc_f),
+                        'corr_standard': r_vwc_vhvv,
+                        'p_standard': p_vwc_vhvv,
+                        'corr_parziale': corr_parziale,
+                        'p_parziale': p_parziale,
+                        'corr_suolo': r_vhvv_ssm,
+                        'p_suolo': p_vhvv_ssm,
+                        'n_pixels': n_pix
+                    })
 
-        pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
-        pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}.xlsx', index=False)
+            pd.DataFrame(risultati_avanzati).to_excel(f'{out_dir}/VWC_VHVV_avanzato_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}{gtag}.xlsx', index=False)
+            pd.DataFrame(risultati_ssm).to_excel(f'{out_dir}/VWC_VHVV_correlation_results_{ANNO}_{ORBITA}{TRACK}_{TYPE}{gtag}.xlsx', index=False)
 
-        # Asse temporale ordinato
-        date_cols_datetime = pd.to_datetime(date_cols_filtered, format='%Y%m%d')
-        sort_idx = np.argsort(date_cols_datetime)
-        date_axis_datetime = date_cols_datetime[sort_idx]
-        date_cols_filtered_sorted = [date_cols_filtered[idx] for idx in sort_idx]
+            # Asse temporale ordinato
+            date_cols_datetime = pd.to_datetime(date_cols_filtered, format='%Y%m%d')
+            sort_idx = np.argsort(date_cols_datetime)
+            date_axis_datetime = date_cols_datetime[sort_idx]
+            date_cols_filtered_sorted = [date_cols_filtered[idx] for idx in sort_idx]
 
-        ############################################
-        # ---- REGRESSIONE VWC SAR vs IN SITU ------
-        ############################################
-        tolleranza_giorni = pd.Timedelta(t_days)
-        lista_risultati = []
-        lista_vhvv = []
+            ############################################
+            # ---- REGRESSIONE VWC SAR vs IN SITU ------
+            ############################################
+            tolleranza_giorni = pd.Timedelta(t_days)
+            lista_risultati = []
+            lista_vhvv = []
 
-        for j in range(df_mean_VWC.shape[0]):
-            search_term = str(df_mean_VWC['Field_ID'].iloc[j]).strip().lower()
+            for j in range(df_mean_VWC.shape[0]):
+                search_term = str(df_mean_VWC['Field_ID'].iloc[j]).strip().lower()
 
-            df_biom = biom_series_for_field(biom, search_term)
-            if df_biom.empty:
-                print(f"Nessuna misura in situ per il campo {search_term}")
-                continue
+                df_biom = biom_series_for_field(biom, search_term)
+                if df_biom.empty:
+                    print(f"Nessuna misura in situ per il campo {search_term}")
+                    continue
 
-            # VH/VV vs in situ: match indipendente dalla validità del VWC stimato
-            lista_vhvv.append(match_sar_insitu(df_mean_VHVV.iloc[j][date_cols_filtered_sorted], df_biom,
-                                               tolleranza_giorni, 'VHVV', search_term))
+                # VH/VV vs in situ: match indipendente dalla validità del VWC stimato
+                lista_vhvv.append(match_sar_insitu(df_mean_VHVV.iloc[j][date_cols_filtered_sorted], df_biom,
+                                                   tolleranza_giorni, 'VHVV', search_term))
 
-            s_vwc = pd.to_numeric(df_mean_VWC.iloc[j][date_cols_filtered_sorted], errors='coerce')
-            df_vwc = s_vwc.dropna().to_frame(name='VWC')
-            df_vwc.index = pd.to_datetime(df_vwc.index, format='%Y%m%d', errors='coerce')
-            df_vwc = df_vwc.reset_index().rename(columns={'index': 'date'})
-            df_vwc = df_vwc.dropna(subset=['date']).sort_values('date')
-            df_vwc['date'] = df_vwc['date'].astype('datetime64[ns]')
-            if df_vwc.empty:
-                continue
+                s_vwc = pd.to_numeric(df_mean_VWC.iloc[j][date_cols_filtered_sorted], errors='coerce')
+                df_vwc = s_vwc.dropna().to_frame(name='VWC')
+                df_vwc.index = pd.to_datetime(df_vwc.index, format='%Y%m%d', errors='coerce')
+                df_vwc = df_vwc.reset_index().rename(columns={'index': 'date'})
+                df_vwc = df_vwc.dropna(subset=['date']).sort_values('date')
+                df_vwc['date'] = df_vwc['date'].astype('datetime64[ns]')
+                if df_vwc.empty:
+                    continue
 
-            merged_df = pd.merge_asof(df_vwc, df_biom, on='date', direction='nearest', tolerance=tolleranza_giorni)
-            merged_df = merged_df.dropna(subset=['biom_value'])
+                merged_df = pd.merge_asof(df_vwc, df_biom, on='date', direction='nearest', tolerance=tolleranza_giorni)
+                merged_df = merged_df.dropna(subset=['biom_value'])
 
-            if not merged_df.empty:
-                merged_df = merged_df.rename(columns={'date': 'date_vwc'})
-                merged_df['days_difference'] = (merged_df['date_vwc'] - merged_df['date_biom']).dt.days.abs()
-                merged_df['Field_ID'] = search_term
-                lista_risultati.append(merged_df)
+                if not merged_df.empty:
+                    merged_df = merged_df.rename(columns={'date': 'date_vwc'})
+                    merged_df['days_difference'] = (merged_df['date_vwc'] - merged_df['date_biom']).dt.days.abs()
+                    merged_df['Field_ID'] = search_term
+                    lista_risultati.append(merged_df)
 
-        if lista_risultati:
-            df_finale = pd.concat(lista_risultati, ignore_index=True)
-            altre_colonne = [c for c in df_finale.columns if c not in COLS_REGR]
-            df_finale = dedup_matches(df_finale[COLS_REGR + altre_colonne], 'date_vwc')
-            print("--- DataFrame Finale con Doppia Data ---")
-            print(df_finale)
-        else:
-            print(f"Nessuna corrispondenza SAR-in situ entro {t_days} ({RON}, bpp {bpp}).")
-            df_finale = pd.DataFrame(columns=COLS_REGR)
-
-        # Purezza dei pixel del campo sulla griglia del VWC (solo informativa)
-        _pix = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") if os.path.exists(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") else None
-        df_finale = add_purity(df_finale, 'Field_ID', _pix, dict(zip(crop_shape['Field_ID'], crop_shape['RASTER_ID'])))
-        df_finale.to_excel(f'{out_dir}/data_for_regression_{TYPE}.xlsx')
-        # Copia nella cartella con la versione (letta da explore_multicampaign_VWC):
-        # quella senza versione viene sovrascritta a ogni run
-        df_finale.to_excel(f'{out_dir_VWC}/data_for_regression_{TYPE}.xlsx')
-        save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV.xlsx')
-        all_regr[(bpp, RON)] = df_finale.copy()
-
-        if len(df_finale) > 2:
-            df_finale['VWC'] = pd.to_numeric(df_finale['VWC'], errors='coerce')
-            df_finale['biom_value'] = pd.to_numeric(df_finale['biom_value'], errors='coerce')
-            VWC_retr = df_finale['VWC'].values
-            VWC_inter = df_finale['biom_value'].values
-
-            fig_lin, ax_lin = plt.subplots(1, 1, figsize=[8, 8])
-            x, y, x_out, y_out, x_line, y_line, stats_text = calc_stats_std(VWC_inter, VWC_retr)
-            ax_lin.scatter(VWC_inter, VWC_retr)
-            ax_lin.plot(x_line, y_line, 'b--', alpha=0.5, lw=2)
-            ax_lin.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
-            ax_lin.set_ylabel('retrieved VWC', fontsize=FS, fontweight=FW)
-            fig_lin.suptitle(f'bpp: {bpp}- {ORBITA}{TRACK} - {t_days}', fontsize=FS, fontweight=FW, y=0.96)
-            if len(x_out) > 0:
-                ax_lin.scatter(x_out, y_out, color='red', marker='x', s=50, label='Outliers (>2s)', zorder=10)
-            ax_lin.text(0.05, 0.95, stats_text, transform=ax_lin.transAxes, fontsize=FS-6,
-                        verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
-            global_max = max(np.nanmax(VWC_inter), np.nanmax(VWC_retr))
-            ax_lin.set_xlim([-0.2, global_max + 0.5])
-            ax_lin.set_ylim([-0.2, global_max + 0.5])
-            ax_lin.tick_params(axis='both', labelsize=FS)
-            plt.setp(ax_lin.get_xticklabels(), fontweight=FW)
-            plt.setp(ax_lin.get_yticklabels(), fontweight=FW)
-            if ax_lin.get_legend_handles_labels()[0]:
-                ax_lin.legend(fontsize=FS, prop={'weight': FW})
-            fig_lin.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}_{TYPE}.png')
-            plt.close(fig_lin)
-        else:
-            print(f"Punti insufficienti per la regressione SAR-in situ ({len(df_finale)}).")
-
-        ############################################
-        # -- REGRESSIONE VWC_Val (S2 interp) vs IN SITU --
-        ############################################
-        df_mean_VWC_Val_interp = interpolate_val_to_target(
-            df_mean_VWC_Val, val_date_cols_all, date_axis_datetime,
-            date_cols_filtered_sorted, max_gap_days=max_gap_days_val)
-        df_mean_VWC_Val_interp = apply_crop(df_mean_VWC_Val_interp, crop_by_field)
-        print(f"Copertura interpolazione VWC_Val: {df_mean_VWC_Val_interp[date_cols_filtered_sorted].notna().sum().sum()} "
-              f"valori non-NaN su {df_mean_VWC_Val_interp.shape[0] * len(date_cols_filtered_sorted)}")
-
-        mask_val = select_fields(df_mean_VWC_Val_interp, crop_by_field, sel_crops)
-        df_mean_VWC_Val_interp_sel = df_mean_VWC_Val_interp[mask_val].reset_index(drop=True)
-
-        tolleranza_giorni_val = pd.Timedelta(t_days_val)
-        lista_risultati_val = []
-
-        for j in range(df_mean_VWC_Val_interp_sel.shape[0]):
-            search_term = str(df_mean_VWC_Val_interp_sel['Field_ID'].iloc[j]).strip().lower()
-
-            df_biom = biom_series_for_field(biom, search_term)
-            if df_biom.empty:
-                continue
-
-            s_val = pd.to_numeric(df_mean_VWC_Val_interp_sel.iloc[j][date_cols_filtered_sorted], errors='coerce')
-            df_val = s_val.dropna().to_frame(name='VWC_Val')
-            df_val.index = pd.to_datetime(df_val.index, format='%Y%m%d', errors='coerce')
-            df_val = df_val.reset_index().rename(columns={'index': 'date'}).dropna(subset=['date']).sort_values('date')
-            if df_val.empty:
-                continue
-            df_val['date'] = df_val['date'].astype('datetime64[ns]')
-
-            merged_df_val = pd.merge_asof(df_val, df_biom, on='date', direction='nearest', tolerance=tolleranza_giorni_val)
-            merged_df_val = merged_df_val.dropna(subset=['biom_value'])
-
-            if not merged_df_val.empty:
-                merged_df_val = merged_df_val.rename(columns={'date': 'date_val'})
-                merged_df_val['days_difference'] = (merged_df_val['date_val'] - merged_df_val['date_biom']).dt.days.abs()
-                merged_df_val['Field_ID'] = search_term
-                lista_risultati_val.append(merged_df_val)
-
-        if lista_risultati_val:
-            df_finale_val = pd.concat(lista_risultati_val, ignore_index=True)
-            altre_colonne_val = [c for c in df_finale_val.columns if c not in COLS_REGR_VAL]
-            df_finale_val = dedup_matches(df_finale_val[COLS_REGR_VAL + altre_colonne_val], 'date_val')
-            print(f"Numero di match trovati (VWC_Val interpolato): {len(df_finale_val)}")
-        else:
-            df_finale_val = pd.DataFrame(columns=COLS_REGR_VAL)
-            print("Nessuna corrispondenza trovata per VWC_Val interpolato.")
-
-        df_finale_val.to_excel(f'{out_dir}/data_for_regression_VWC_Val_interp_{TYPE}.xlsx')
-
-        if len(df_finale_val) > 2:
-            xv = pd.to_numeric(df_finale_val['biom_value'], errors='coerce').values
-            yv = pd.to_numeric(df_finale_val['VWC_Val'], errors='coerce').values
-
-            fig_lin_val, ax_lin_val = plt.subplots(1, 1, figsize=[8, 8])
-            x_val, y_val, x_out_val, y_out_val, x_line_val, y_line_val, stats_text_val = calc_stats_std(xv, yv)
-            ax_lin_val.scatter(xv, yv)
-            ax_lin_val.plot(x_line_val, y_line_val, color='orange', linestyle='--', alpha=0.7, lw=2)
-            ax_lin_val.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
-            ax_lin_val.set_ylabel('CWC ottico (S2 interpolato - Valencia)', fontsize=FS, fontweight=FW)
-            fig_lin_val.suptitle(f'CWC S2 (Valencia, interp.) vs VWC in situ - {t_days_val}', fontsize=FS, fontweight=FW, y=0.96)
-            if len(x_out_val) > 0:
-                ax_lin_val.scatter(x_out_val, y_out_val, color='red', marker='x', s=50, label='Outliers (>2s)', zorder=10)
-            ax_lin_val.text(0.05, 0.95, stats_text_val, transform=ax_lin_val.transAxes, fontsize=FS-6,
-                            verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
-            global_max_val = max(np.nanmax(xv), np.nanmax(yv))
-            ax_lin_val.set_xlim([-0.2, global_max_val + 0.5])
-            ax_lin_val.set_ylim([-0.2, global_max_val + 0.5])
-            ax_lin_val.tick_params(axis='both', labelsize=FS)
-            plt.setp(ax_lin_val.get_xticklabels(), fontweight=FW)
-            plt.setp(ax_lin_val.get_yticklabels(), fontweight=FW)
-            if ax_lin_val.get_legend_handles_labels()[0]:
-                ax_lin_val.legend(fontsize=FS, prop={'weight': FW})
-            fig_lin_val.savefig(f'{out_fig}/regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}_{TYPE}.png')
-            plt.close(fig_lin_val)
-            print(f"Salvato: regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}.png ({len(df_finale_val)} punti)")
-        else:
-            print(f"Dati insufficienti per la regressione VWC_Val vs in situ ({len(df_finale_val)} match).")
-
-        ############################################
-        # --- REGRESSIONE VWC OTTICO vs VWC SAR ----
-        ############################################
-        df_vwc_s1_melt = df_mean_VWC.melt(
-            id_vars=['RASTER_ID'], value_vars=date_cols_filtered_sorted,
-            var_name='date_str', value_name='VWC_S1')
-        df_vwc_opt_melt = df_mean_VWC_Val_interp_sel.melt(
-            id_vars=['RASTER_ID'], value_vars=date_cols_filtered_sorted,
-            var_name='date_str', value_name='VWC_opt')
-        merged_opt_s1 = pd.merge(df_vwc_s1_melt, df_vwc_opt_melt, on=['RASTER_ID', 'date_str'])
-        merged_opt_s1['VWC_S1'] = pd.to_numeric(merged_opt_s1['VWC_S1'], errors='coerce')
-        merged_opt_s1['VWC_opt'] = pd.to_numeric(merged_opt_s1['VWC_opt'], errors='coerce')
-        merged_opt_s1 = merged_opt_s1.dropna(subset=['VWC_S1', 'VWC_opt'])
-
-        if len(merged_opt_s1) > 2:
-            density_plot_regression(
-                merged_opt_s1['VWC_opt'], merged_opt_s1['VWC_S1'],
-                xlabel='CWC from S2 (interpolated)',
-                ylabel='VWC SAR (S1)',
-                title=f'CWC from S2 vs VWC SAR - bpp {bpp} - {ORBITA}{TRACK}',
-                out_path=f'{out_fig}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png'
-            )
-        else:
-            print(f"ATTENZIONE: sovrapposizione VWC_opt/VWC_S1 insufficiente per bpp={bpp}/{ORBITA}{TRACK}.")
-
-        ts_store[(bpp, RON)] = dict(
-            df_mean=df_mean_VWC.copy(),
-            dates=date_axis_datetime,
-            cols=list(date_cols_filtered_sorted),
-        )
-
-        ############################################
-        # -------- PLOT DELLA SERIE TEMPORALE ------
-        ############################################
-        for i in range(df_mean_VWC.shape[0]):
-            id_current = df_mean_VWC['RASTER_ID'].iloc[i]
-            crop_current = df_mean_VWC['CROP'].iloc[i]
-            n_pix = df_mean_VWC['n_pixels'].iloc[i]
-
-            # VWC ottico (date S2 originali)
-            row_val = df_mean_VWC_Val[df_mean_VWC_Val['RASTER_ID'] == id_current]
-            if not row_val.empty and val_date_cols_filtered:
-                s_val = pd.to_numeric(row_val.iloc[0][val_date_cols_filtered], errors='coerce').dropna()
-                val_dates = pd.to_datetime(s_val.index, format='%Y%m%d')
-                val_values = s_val.values
+            if lista_risultati:
+                df_finale = pd.concat(lista_risultati, ignore_index=True)
+                altre_colonne = [c for c in df_finale.columns if c not in COLS_REGR]
+                df_finale = dedup_matches(df_finale[COLS_REGR + altre_colonne], 'date_vwc')
+                print("--- DataFrame Finale con Doppia Data ---")
+                print(df_finale)
             else:
-                val_dates = pd.DatetimeIndex([])
-                val_values = np.array([])
+                print(f"Nessuna corrispondenza SAR-in situ entro {t_days} ({RON}, bpp {bpp}).")
+                df_finale = pd.DataFrame(columns=COLS_REGR)
 
-            # In situ per questo campo, limitato al periodo analizzato
-            search_term_i = str(df_mean_VWC['Field_ID'].iloc[i]).strip().lower()
-            df_biom_i = biom_series_for_field(biom, search_term_i)
-            if not df_biom_i.empty:
-                df_biom_i = df_biom_i[df_biom_i['date'].dt.month.between(mese_inizio, mese_fine)]
+            # Purezza dei pixel del campo sulla griglia del VWC (solo informativa)
+            _pix = pd.read_excel(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") if os.path.exists(f"{out_dir_VWC}/VWC_{bpp}_{TYPE}_pixels_{ANNO}_{ORBITA}{TRACK}.xlsx") else None
+            df_finale = add_purity(df_finale, 'Field_ID', _pix, dict(zip(crop_shape['Field_ID'], crop_shape['RASTER_ID'])))
+            df_finale.to_excel(f'{out_dir}/data_for_regression_{TYPE}{gtag}.xlsx')
+            # Copia nella cartella con la versione (letta da explore_multicampaign_VWC):
+            # quella senza versione viene sovrascritta a ogni run
+            df_finale.to_excel(f'{out_dir_VWC}/data_for_regression_{TYPE}{gtag}.xlsx')
+            save_vhvv_regression(lista_vhvv, f'{out_dir}/data_for_regression_VHVV{gtag}.xlsx')
+            all_regr[(gruppo, bpp, RON)] = df_finale.copy()
 
-            # --- Barplot pixel NaN e negativi (salvataggio disattivato) ---
-            fig_bar, (ax_bar1, ax_bar2) = plt.subplots(2, 1, figsize=[12, 10], sharex=True)
-            ax_bar1.bar(date_axis_datetime, df_nan_VWC[date_cols_filtered_sorted].iloc[i], width=5)
-            ax_bar1.set_ylabel('N° pixels', fontsize=FS, fontweight=FW)
-            ax_bar1.set_title('NaN pixels per date', fontsize=FS, fontweight=FW)
-            ax_bar2.bar(date_axis_datetime, df_invalid_VWC[date_cols_filtered_sorted].iloc[i], width=5)
-            ax_bar2.set_ylabel('N° pixels', fontsize=FS, fontweight=FW)
-            ax_bar2.set_xlabel('Date', fontsize=FS, fontweight=FW)
-            ax_bar2.set_title('Negative pixels per date', fontsize=FS, fontweight=FW)
-            ax_bar2.set_xticks(date_axis_datetime)
-            ax_bar2.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
-            fig_bar.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK} \n n° field pixels: {n_pix}',
-                             fontsize=FS, fontweight=FW, y=0.99)
-            fig_bar.subplots_adjust(top=0.82, right=0.75, left=0.1, bottom=0.18)
-            plt.setp(ax_bar2.get_xticklabels(), rotation=45, ha='right', fontsize=FS, fontweight=FW)
-            plt.setp(ax_bar1.get_yticklabels(), fontsize=FS, fontweight=FW)
-            plt.setp(ax_bar2.get_yticklabels(), fontsize=FS, fontweight=FW)
-            #fig_bar.savefig(f'{out_fig}/invalid_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png')
-            plt.close(fig_bar)
+            if len(df_finale) > 2:
+                df_finale['VWC'] = pd.to_numeric(df_finale['VWC'], errors='coerce')
+                df_finale['biom_value'] = pd.to_numeric(df_finale['biom_value'], errors='coerce')
+                VWC_retr = df_finale['VWC'].values
+                VWC_inter = df_finale['biom_value'].values
 
-            # --- Doppio pannello: VH/VV + VWC, VV + SSM ---
-            fig, (axr1, axr2) = plt.subplots(2, 1, figsize=(12, 10), sharex=True)
-            ax1_twin = axr1.twinx()
-            ax2_twin = axr2.twinx()
+                fig_lin, ax_lin = plt.subplots(1, 1, figsize=[8, 8])
+                x, y, x_out, y_out, x_line, y_line, stats_text = calc_stats_std(VWC_inter, VWC_retr)
+                ax_lin.scatter(VWC_inter, VWC_retr)
+                ax_lin.plot(x_line, y_line, 'b--', alpha=0.5, lw=2)
+                ax_lin.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
+                ax_lin.set_ylabel('retrieved VWC', fontsize=FS, fontweight=FW)
+                fig_lin.suptitle(f'{gruppo} - bpp: {bpp}- {ORBITA}{TRACK} - {t_days}', fontsize=FS, fontweight=FW, y=0.96)
+                if len(x_out) > 0:
+                    ax_lin.scatter(x_out, y_out, color='red', marker='x', s=50, label='Outliers (>2s)', zorder=10)
+                ax_lin.text(0.05, 0.95, stats_text, transform=ax_lin.transAxes, fontsize=FS-6,
+                            verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
+                global_max = max(np.nanmax(VWC_inter), np.nanmax(VWC_retr))
+                ax_lin.set_xlim([-0.2, global_max + 0.5])
+                ax_lin.set_ylim([-0.2, global_max + 0.5])
+                ax_lin.tick_params(axis='both', labelsize=FS)
+                plt.setp(ax_lin.get_xticklabels(), fontweight=FW)
+                plt.setp(ax_lin.get_yticklabels(), fontweight=FW)
+                if ax_lin.get_legend_handles_labels()[0]:
+                    ax_lin.legend(fontsize=FS, prop={'weight': FW})
+                fig_lin.savefig(f'{out_fig_g}/regress_pixels_field_bpp_{bpp}_{ORBITA}{TRACK}_{t_days}_{TYPE}.png')
+                plt.close(fig_lin)
+            else:
+                print(f"Punti insufficienti per la regressione SAR-in situ ({len(df_finale)}).")
 
-            l1, = axr1.plot(date_axis_datetime, df_mean_VHVV[date_cols_filtered_sorted].iloc[i],
-                            color='red', marker='^', linestyle='-', linewidth=3, label='VH/VV')
-            l2 = ax1_twin.errorbar(date_axis_datetime, df_mean_VWC[date_cols_filtered_sorted].iloc[i],
-                                   yerr=df_stds_VWC[date_cols_filtered_sorted].iloc[i], color='green', marker='o',
-                                   linestyle='--', capsize=3, label='estim VWC', elinewidth=2, linewidth=3, alpha=0.8)
-            lines_1 = [l1, l2]
+            ############################################
+            # -- REGRESSIONE VWC_Val (S2 interp) vs IN SITU --
+            ############################################
+            df_mean_VWC_Val_interp = interpolate_val_to_target(
+                df_mean_VWC_Val, val_date_cols_all, date_axis_datetime,
+                date_cols_filtered_sorted, max_gap_days=max_gap_days_val)
+            df_mean_VWC_Val_interp = apply_crop(df_mean_VWC_Val_interp, crop_by_field)
+            print(f"Copertura interpolazione VWC_Val: {df_mean_VWC_Val_interp[date_cols_filtered_sorted].notna().sum().sum()} "
+                  f"valori non-NaN su {df_mean_VWC_Val_interp.shape[0] * len(date_cols_filtered_sorted)}")
 
-            if val_values.size > 0:
-                l_val, = ax1_twin.plot(val_dates, val_values, color='orange', marker='^', linestyle='-',
-                                       linewidth=3, label='CWC from S2 (Valencia)')
-                lines_1.append(l_val)
+            mask_val = select_fields(df_mean_VWC_Val_interp, crop_by_field, sel_g)
+            df_mean_VWC_Val_interp_sel = df_mean_VWC_Val_interp[mask_val].reset_index(drop=True)
 
-            if not df_biom_i.empty:
-                l_biom, = ax1_twin.plot(df_biom_i['date'].values, df_biom_i['biom_value'].values,
-                                        color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
-                lines_1.append(l_biom)
+            tolleranza_giorni_val = pd.Timedelta(t_days_val)
+            lista_risultati_val = []
 
-            axr1.set_ylabel('VH/VV [ratio]', color='red', fontsize=FS, fontweight=FW)
-            ax1_twin.set_ylabel('VWC/CWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
+            for j in range(df_mean_VWC_Val_interp_sel.shape[0]):
+                search_term = str(df_mean_VWC_Val_interp_sel['Field_ID'].iloc[j]).strip().lower()
 
-            l3, = axr2.plot(date_axis_datetime, df_mean_VV[date_cols_filtered_sorted].iloc[i],
-                            color='blue', marker='s', linestyle='-', linewidth=3, label='VV')
-            l4, = ax2_twin.plot(date_axis_datetime, df_mean_SSM[date_cols_filtered_sorted].iloc[i],
-                                color='orange', marker='x', linestyle='--', linewidth=3, label='SSM')
-            axr2.set_ylabel('VV', color='blue', fontsize=FS, fontweight=FW)
-            ax2_twin.set_ylabel('SSM [m³/m³]', color='orange', fontsize=FS, fontweight=FW)
+                df_biom = biom_series_for_field(biom, search_term)
+                if df_biom.empty:
+                    continue
 
-            axr2.set_xlabel('Data', fontsize=FS, fontweight=FW)
-            axr2.set_xticks(date_axis_datetime)
-            axr2.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
-            plt.setp(axr2.get_xticklabels(), rotation=45, ha='right', fontsize=FS, fontweight=FW)
-            plt.setp(axr1.get_yticklabels(), fontsize=FS, fontweight=FW)
-            plt.setp(axr2.get_yticklabels(), fontsize=FS, fontweight=FW)
-            plt.setp(ax1_twin.get_yticklabels(), fontsize=FS, fontweight=FW)
-            plt.setp(ax2_twin.get_yticklabels(), fontsize=FS, fontweight=FW)
-            axr1.grid(True, linestyle='--', alpha=0.4)
-            axr2.grid(True, linestyle='--', alpha=0.4)
+                s_val = pd.to_numeric(df_mean_VWC_Val_interp_sel.iloc[j][date_cols_filtered_sorted], errors='coerce')
+                df_val = s_val.dropna().to_frame(name='VWC_Val')
+                df_val.index = pd.to_datetime(df_val.index, format='%Y%m%d', errors='coerce')
+                df_val = df_val.reset_index().rename(columns={'index': 'date'}).dropna(subset=['date']).sort_values('date')
+                if df_val.empty:
+                    continue
+                df_val['date'] = df_val['date'].astype('datetime64[ns]')
 
-            lines = lines_1 + [l3, l4]
-            fig.legend(lines, [ln.get_label() for ln in lines], loc='center left', bbox_to_anchor=(0.7, 0.5),
-                       prop={'weight': FW, 'size': FS})
-            fig.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK}', fontsize=FS, fontweight=FW)
-            fig.subplots_adjust(top=0.92, right=0.65, left=0.1, bottom=0.15)
-            fig.savefig(f'{out_fig}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png')
-            plt.close(fig)
+                merged_df_val = pd.merge_asof(df_val, df_biom, on='date', direction='nearest', tolerance=tolleranza_giorni_val)
+                merged_df_val = merged_df_val.dropna(subset=['biom_value'])
 
-            # --- Grafico semplice: VWC SAR, ottico, in situ ---
-            fig_vwc, ax_vwc = plt.subplots(1, 1, figsize=[9, 7])
-            l2s, = ax_vwc.plot(date_axis_datetime, df_mean_VWC[date_cols_filtered_sorted].iloc[i], color='green', marker='o',
-                               linestyle='--', label='estim VWC (SAR)', linewidth=3, alpha=0.8)
-            lines_simple = [l2s]
+                if not merged_df_val.empty:
+                    merged_df_val = merged_df_val.rename(columns={'date': 'date_val'})
+                    merged_df_val['days_difference'] = (merged_df_val['date_val'] - merged_df_val['date_biom']).dt.days.abs()
+                    merged_df_val['Field_ID'] = search_term
+                    lista_risultati_val.append(merged_df_val)
 
-            if val_values.size > 0:
-                l_opt_s, = ax_vwc.plot(val_dates, val_values, color='darkorange', marker='^', linestyle='-',
-                                       linewidth=3, label='CWC from S2')
-                lines_simple.append(l_opt_s)
+            if lista_risultati_val:
+                df_finale_val = pd.concat(lista_risultati_val, ignore_index=True)
+                altre_colonne_val = [c for c in df_finale_val.columns if c not in COLS_REGR_VAL]
+                df_finale_val = dedup_matches(df_finale_val[COLS_REGR_VAL + altre_colonne_val], 'date_val')
+                print(f"Numero di match trovati (VWC_Val interpolato): {len(df_finale_val)}")
+            else:
+                df_finale_val = pd.DataFrame(columns=COLS_REGR_VAL)
+                print("Nessuna corrispondenza trovata per VWC_Val interpolato.")
 
-            if not df_biom_i.empty:
-                l_biom_s, = ax_vwc.plot(df_biom_i['date'].values, df_biom_i['biom_value'].values,
-                                        color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
-                lines_simple.append(l_biom_s)
+            df_finale_val.to_excel(f'{out_dir}/data_for_regression_VWC_Val_interp_{TYPE}{gtag}.xlsx')
 
-            ax_vwc.set_ylabel('VWC/CWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
-            ax_vwc.set_xlabel('Data', fontsize=18, fontweight=FW)
-            ax_vwc.set_xticks(date_axis_datetime)
-            ax_vwc.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
-            plt.setp(ax_vwc.get_xticklabels(), rotation=45, ha='right', fontsize=18, fontweight=FW)
-            plt.setp(ax_vwc.get_yticklabels(), fontsize=18, fontweight=FW)
-            ax_vwc.grid(True, linestyle='--', alpha=0.4)
-            ax_vwc.legend(lines_simple, [ln.get_label() for ln in lines_simple], loc='upper left',
-                          framealpha=0.9, prop={'weight': FW, 'size': FS})
-            fig_vwc.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp} - {ORBITA}{TRACK}',
-                             fontsize=FS, fontweight=FW, y=0.97)
-            fig_vwc.subplots_adjust(top=0.88, bottom=0.22, left=0.1, right=0.97)
-            fig_vwc.savefig(f'{out_fig}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png',
-                            dpi=200, bbox_inches='tight')
-            plt.close(fig_vwc)
+            if len(df_finale_val) > 2:
+                xv = pd.to_numeric(df_finale_val['biom_value'], errors='coerce').values
+                yv = pd.to_numeric(df_finale_val['VWC_Val'], errors='coerce').values
+
+                fig_lin_val, ax_lin_val = plt.subplots(1, 1, figsize=[8, 8])
+                x_val, y_val, x_out_val, y_out_val, x_line_val, y_line_val, stats_text_val = calc_stats_std(xv, yv)
+                ax_lin_val.scatter(xv, yv)
+                ax_lin_val.plot(x_line_val, y_line_val, color='orange', linestyle='--', alpha=0.7, lw=2)
+                ax_lin_val.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
+                ax_lin_val.set_ylabel('CWC ottico (S2 interpolato - Valencia)', fontsize=FS, fontweight=FW)
+                fig_lin_val.suptitle(f'CWC S2 (Valencia, interp.) vs VWC in situ - {t_days_val}', fontsize=FS, fontweight=FW, y=0.96)
+                if len(x_out_val) > 0:
+                    ax_lin_val.scatter(x_out_val, y_out_val, color='red', marker='x', s=50, label='Outliers (>2s)', zorder=10)
+                ax_lin_val.text(0.05, 0.95, stats_text_val, transform=ax_lin_val.transAxes, fontsize=FS-6,
+                                verticalalignment='top', bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
+                global_max_val = max(np.nanmax(xv), np.nanmax(yv))
+                ax_lin_val.set_xlim([-0.2, global_max_val + 0.5])
+                ax_lin_val.set_ylim([-0.2, global_max_val + 0.5])
+                ax_lin_val.tick_params(axis='both', labelsize=FS)
+                plt.setp(ax_lin_val.get_xticklabels(), fontweight=FW)
+                plt.setp(ax_lin_val.get_yticklabels(), fontweight=FW)
+                if ax_lin_val.get_legend_handles_labels()[0]:
+                    ax_lin_val.legend(fontsize=FS, prop={'weight': FW})
+                fig_lin_val.savefig(f'{out_fig_g}/regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}_{TYPE}.png')
+                plt.close(fig_lin_val)
+                print(f"Salvato: regress_VWC_Val_interp_vs_insitu_bpp_{bpp}_{ORBITA}{TRACK}_{t_days_val}.png ({len(df_finale_val)} punti)")
+            else:
+                print(f"Dati insufficienti per la regressione VWC_Val vs in situ ({len(df_finale_val)} match).")
+
+            ############################################
+            # --- REGRESSIONE VWC OTTICO vs VWC SAR ----
+            ############################################
+            df_vwc_s1_melt = df_mean_VWC.melt(
+                id_vars=['RASTER_ID'], value_vars=date_cols_filtered_sorted,
+                var_name='date_str', value_name='VWC_S1')
+            df_vwc_opt_melt = df_mean_VWC_Val_interp_sel.melt(
+                id_vars=['RASTER_ID'], value_vars=date_cols_filtered_sorted,
+                var_name='date_str', value_name='VWC_opt')
+            merged_opt_s1 = pd.merge(df_vwc_s1_melt, df_vwc_opt_melt, on=['RASTER_ID', 'date_str'])
+            merged_opt_s1['VWC_S1'] = pd.to_numeric(merged_opt_s1['VWC_S1'], errors='coerce')
+            merged_opt_s1['VWC_opt'] = pd.to_numeric(merged_opt_s1['VWC_opt'], errors='coerce')
+            merged_opt_s1 = merged_opt_s1.dropna(subset=['VWC_S1', 'VWC_opt'])
+
+            if len(merged_opt_s1) > 2:
+                density_plot_regression(
+                    merged_opt_s1['VWC_opt'], merged_opt_s1['VWC_S1'],
+                    xlabel='CWC from S2 (interpolated)',
+                    ylabel='VWC SAR (S1)',
+                    title=f'CWC from S2 vs VWC SAR - bpp {bpp} - {ORBITA}{TRACK}',
+                    out_path=f'{out_fig_g}/regress_VWC_opt_vs_S1_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png'
+                )
+            else:
+                print(f"ATTENZIONE: sovrapposizione VWC_opt/VWC_S1 insufficiente per bpp={bpp}/{ORBITA}{TRACK}.")
+
+            ts_store[(gruppo, bpp, RON)] = dict(
+                df_mean=df_mean_VWC.copy(),
+                dates=date_axis_datetime,
+                cols=list(date_cols_filtered_sorted),
+            )
+
+            ############################################
+            # -------- PLOT DELLA SERIE TEMPORALE ------
+            ############################################
+            for i in range(df_mean_VWC.shape[0]):
+                id_current = df_mean_VWC['RASTER_ID'].iloc[i]
+                crop_current = df_mean_VWC['CROP'].iloc[i]
+                n_pix = df_mean_VWC['n_pixels'].iloc[i]
+
+                # VWC ottico (date S2 originali)
+                row_val = df_mean_VWC_Val[df_mean_VWC_Val['RASTER_ID'] == id_current]
+                if not row_val.empty and val_date_cols_filtered:
+                    s_val = pd.to_numeric(row_val.iloc[0][val_date_cols_filtered], errors='coerce').dropna()
+                    val_dates = pd.to_datetime(s_val.index, format='%Y%m%d')
+                    val_values = s_val.values
+                else:
+                    val_dates = pd.DatetimeIndex([])
+                    val_values = np.array([])
+
+                # In situ per questo campo, limitato al periodo analizzato
+                search_term_i = str(df_mean_VWC['Field_ID'].iloc[i]).strip().lower()
+                df_biom_i = biom_series_for_field(biom, search_term_i)
+                if not df_biom_i.empty:
+                    df_biom_i = df_biom_i[df_biom_i['date'].dt.month.between(mese_inizio, mese_fine)]
+
+                # --- Barplot pixel NaN e negativi (salvataggio disattivato) ---
+                fig_bar, (ax_bar1, ax_bar2) = plt.subplots(2, 1, figsize=[12, 10], sharex=True)
+                ax_bar1.bar(date_axis_datetime, df_nan_VWC[date_cols_filtered_sorted].iloc[i], width=5)
+                ax_bar1.set_ylabel('N° pixels', fontsize=FS, fontweight=FW)
+                ax_bar1.set_title('NaN pixels per date', fontsize=FS, fontweight=FW)
+                ax_bar2.bar(date_axis_datetime, df_invalid_VWC[date_cols_filtered_sorted].iloc[i], width=5)
+                ax_bar2.set_ylabel('N° pixels', fontsize=FS, fontweight=FW)
+                ax_bar2.set_xlabel('Date', fontsize=FS, fontweight=FW)
+                ax_bar2.set_title('Negative pixels per date', fontsize=FS, fontweight=FW)
+                ax_bar2.set_xticks(date_axis_datetime)
+                ax_bar2.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+                fig_bar.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK} \n n° field pixels: {n_pix}',
+                                 fontsize=FS, fontweight=FW, y=0.99)
+                fig_bar.subplots_adjust(top=0.82, right=0.75, left=0.1, bottom=0.18)
+                plt.setp(ax_bar2.get_xticklabels(), rotation=45, ha='right', fontsize=FS, fontweight=FW)
+                plt.setp(ax_bar1.get_yticklabels(), fontsize=FS, fontweight=FW)
+                plt.setp(ax_bar2.get_yticklabels(), fontsize=FS, fontweight=FW)
+                #fig_bar.savefig(f'{out_fig_g}/invalid_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}.png')
+                plt.close(fig_bar)
+
+                # --- Doppio pannello: VH/VV + VWC, VV + SSM ---
+                fig, (axr1, axr2) = plt.subplots(2, 1, figsize=(12, 10), sharex=True)
+                ax1_twin = axr1.twinx()
+                ax2_twin = axr2.twinx()
+
+                l1, = axr1.plot(date_axis_datetime, df_mean_VHVV[date_cols_filtered_sorted].iloc[i],
+                                color='red', marker='^', linestyle='-', linewidth=3, label='VH/VV')
+                l2 = ax1_twin.errorbar(date_axis_datetime, df_mean_VWC[date_cols_filtered_sorted].iloc[i],
+                                       yerr=df_stds_VWC[date_cols_filtered_sorted].iloc[i], color='green', marker='o',
+                                       linestyle='--', capsize=3, label='estim VWC', elinewidth=2, linewidth=3, alpha=0.8)
+                lines_1 = [l1, l2]
+
+                if val_values.size > 0:
+                    l_val, = ax1_twin.plot(val_dates, val_values, color='orange', marker='^', linestyle='-',
+                                           linewidth=3, label='CWC from S2 (Valencia)')
+                    lines_1.append(l_val)
+
+                if not df_biom_i.empty:
+                    l_biom, = ax1_twin.plot(df_biom_i['date'].values, df_biom_i['biom_value'].values,
+                                            color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
+                    lines_1.append(l_biom)
+
+                axr1.set_ylabel('VH/VV [ratio]', color='red', fontsize=FS, fontweight=FW)
+                ax1_twin.set_ylabel('VWC/CWC [kg/m²]', color='green', fontsize=FS, fontweight=FW)
+
+                l3, = axr2.plot(date_axis_datetime, df_mean_VV[date_cols_filtered_sorted].iloc[i],
+                                color='blue', marker='s', linestyle='-', linewidth=3, label='VV')
+                l4, = ax2_twin.plot(date_axis_datetime, df_mean_SSM[date_cols_filtered_sorted].iloc[i],
+                                    color='orange', marker='x', linestyle='--', linewidth=3, label='SSM')
+                axr2.set_ylabel('VV', color='blue', fontsize=FS, fontweight=FW)
+                ax2_twin.set_ylabel('SSM [m³/m³]', color='orange', fontsize=FS, fontweight=FW)
+
+                axr2.set_xlabel('Data', fontsize=FS, fontweight=FW)
+                axr2.set_xticks(date_axis_datetime)
+                axr2.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+                plt.setp(axr2.get_xticklabels(), rotation=45, ha='right', fontsize=FS, fontweight=FW)
+                plt.setp(axr1.get_yticklabels(), fontsize=FS, fontweight=FW)
+                plt.setp(axr2.get_yticklabels(), fontsize=FS, fontweight=FW)
+                plt.setp(ax1_twin.get_yticklabels(), fontsize=FS, fontweight=FW)
+                plt.setp(ax2_twin.get_yticklabels(), fontsize=FS, fontweight=FW)
+                axr1.grid(True, linestyle='--', alpha=0.4)
+                axr2.grid(True, linestyle='--', alpha=0.4)
+
+                lines = lines_1 + [l3, l4]
+                fig.legend(lines, [ln.get_label() for ln in lines], loc='center left', bbox_to_anchor=(0.7, 0.5),
+                           prop={'weight': FW, 'size': FS})
+                fig.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp}- {ORBITA}{TRACK}', fontsize=FS, fontweight=FW)
+                fig.subplots_adjust(top=0.92, right=0.65, left=0.1, bottom=0.15)
+                fig.savefig(f'{out_fig_g}/time_pixels_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png')
+                plt.close(fig)
+
+                # --- Grafico semplice: VWC SAR, ottico, in situ ---
+                fig_vwc, ax_vwc = plt.subplots(1, 1, figsize=[9, 7])
+                l2s, = ax_vwc.plot(date_axis_datetime, df_mean_VWC[date_cols_filtered_sorted].iloc[i], color='green', marker='o',
+                                   linestyle='--', label='estim VWC (SAR)', linewidth=3, alpha=0.8)
+                lines_simple = [l2s]
+
+                if val_values.size > 0:
+                    l_opt_s, = ax_vwc.plot(val_dates, val_values, color='darkorange', marker='^', linestyle='-',
+                                           linewidth=3, label='CWC from S2')
+                    lines_simple.append(l_opt_s)
+
+                if not df_biom_i.empty:
+                    l_biom_s, = ax_vwc.plot(df_biom_i['date'].values, df_biom_i['biom_value'].values,
+                                            color='black', marker='*', linestyle='-', linewidth=3, label='in situ VWC')
+                    lines_simple.append(l_biom_s)
+
+                ax_vwc.set_ylabel('VWC/CWC [kg/m²]', fontsize=FS, fontweight=FW, labelpad=15)
+                ax_vwc.set_xlabel('Data', fontsize=18, fontweight=FW)
+                ax_vwc.set_xticks(date_axis_datetime)
+                ax_vwc.xaxis.set_major_formatter(mdates.DateFormatter('%Y-%m-%d'))
+                plt.setp(ax_vwc.get_xticklabels(), rotation=45, ha='right', fontsize=18, fontweight=FW)
+                plt.setp(ax_vwc.get_yticklabels(), fontsize=18, fontweight=FW)
+                ax_vwc.grid(True, linestyle='--', alpha=0.4)
+                ax_vwc.legend(lines_simple, [ln.get_label() for ln in lines_simple], loc='upper left',
+                              framealpha=0.9, prop={'weight': FW, 'size': FS})
+                fig_vwc.suptitle(f'Field: {id_current} - Crop: {crop_current} - bpp: {bpp} - {ORBITA}{TRACK}',
+                                 fontsize=FS, fontweight=FW, y=0.97)
+                fig_vwc.subplots_adjust(top=0.88, bottom=0.22, left=0.1, right=0.97)
+                fig_vwc.savefig(f'{out_fig_g}/vwc_sar_opt_insitu_field_{id_current}_{crop_current}_bpp_{bpp}_{ORBITA}{TRACK}_{TYPE}.png',
+                                dpi=200, bbox_inches='tight')
+                plt.close(fig_vwc)
 
 ############################################
 # --- REGRESSIONE COMBINATA TUTTE LE ORBITE --
 ############################################
-for bpp in bpp_list:
-    pooled = []
-    fig_c, ax_c = plt.subplots(1, 1, figsize=[8, 8])
+for gruppo in GRUPPI:
+    out_fig_g = out_fig if gruppo == GRUPPO_BASE else f'{out_fig}/{gruppo}'
+    for bpp in bpp_list:
+        pooled = []
+        fig_c, ax_c = plt.subplots(1, 1, figsize=[8, 8])
 
-    for RON in RONs:
-        d = all_regr.get((bpp, RON))
-        if d is None or d.empty:
+        for RON in RONs:
+            d = all_regr.get((gruppo, bpp, RON))
+            if d is None or d.empty:
+                continue
+            xb = pd.to_numeric(d['biom_value'], errors='coerce')
+            yv = pd.to_numeric(d['VWC'], errors='coerce')
+            m = xb.notna() & yv.notna()
+            ax_c.scatter(xb[m], yv[m], s=80, color=COLORS[RON], marker=MARKERS[RON],
+                         alpha=0.8, label=RON, edgecolor='k', linewidth=0.8)
+            pooled.append(pd.DataFrame({'x': xb[m].values, 'y': yv[m].values}))
+
+        P = pd.concat(pooled, ignore_index=True) if pooled else pd.DataFrame(columns=['x', 'y'])
+        if len(P) <= 2:
+            print(f"Punti insufficienti per la regressione combinata ({gruppo}, bpp {bpp}): {len(P)}")
+            plt.close(fig_c)
             continue
-        xb = pd.to_numeric(d['biom_value'], errors='coerce')
-        yv = pd.to_numeric(d['VWC'], errors='coerce')
-        m = xb.notna() & yv.notna()
-        ax_c.scatter(xb[m], yv[m], s=80, color=COLORS[RON], marker=MARKERS[RON],
-                     alpha=0.8, label=RON, edgecolor='k', linewidth=0.8)
-        pooled.append(pd.DataFrame({'x': xb[m].values, 'y': yv[m].values}))
 
-    P = pd.concat(pooled, ignore_index=True) if pooled else pd.DataFrame(columns=['x', 'y'])
-    if len(P) <= 2:
-        print(f"Punti insufficienti per la regressione combinata (bpp {bpp}): {len(P)}")
+        x, y, x_out, y_out, x_line, y_line, stats_text = calc_stats_std(P['x'].values, P['y'].values)
+        ax_c.plot(x_line, y_line, 'k--', lw=3, alpha=0.7, label='Regression (all)')
+        if len(x_out) > 0:
+            ax_c.scatter(x_out, y_out, color='red', marker='x', s=120, linewidths=3,
+                         label='Outliers (>2s)', zorder=10)
+        ax_c.text(0.05, 0.95, stats_text, transform=ax_c.transAxes, fontsize=FS-2,
+                  fontweight=FW, verticalalignment='top',
+                  bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
+
+        gmax = max(P['x'].max(), P['y'].max())
+        ax_c.set_xlim([-0.2, gmax + 0.5])
+        ax_c.set_ylim([-0.1, gmax + 0.5])
+        ax_c.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
+        ax_c.set_ylabel('retrieved VWC', fontsize=FS, fontweight=FW)
+        ax_c.tick_params(axis='both', labelsize=FS)
+        plt.setp(ax_c.get_xticklabels(), fontweight=FW)
+        plt.setp(ax_c.get_yticklabels(), fontweight=FW)
+        ax_c.legend(loc='lower right', prop={'weight': FW, 'size': FS})
+        fig_c.suptitle(f'{gruppo} - bpp: {bpp} - {"+".join(RONs)} - {t_days} - {ANNO}',
+                       fontsize=FS, fontweight=FW, y=0.96)
+        fig_c.savefig(f'{out_fig_g}/regress_pixels_field_bpp_{bpp}_{"_".join(RONs)}_{t_days}_{TYPE}.png',
+                      dpi=200, bbox_inches='tight')
         plt.close(fig_c)
-        continue
-
-    x, y, x_out, y_out, x_line, y_line, stats_text = calc_stats_std(P['x'].values, P['y'].values)
-    ax_c.plot(x_line, y_line, 'k--', lw=3, alpha=0.7, label='Regression (all)')
-    if len(x_out) > 0:
-        ax_c.scatter(x_out, y_out, color='red', marker='x', s=120, linewidths=3,
-                     label='Outliers (>2s)', zorder=10)
-    ax_c.text(0.05, 0.95, stats_text, transform=ax_c.transAxes, fontsize=FS-2,
-              fontweight=FW, verticalalignment='top',
-              bbox=dict(boxstyle='round', facecolor='white', alpha=0.9))
-
-    gmax = max(P['x'].max(), P['y'].max())
-    ax_c.set_xlim([-0.2, gmax + 0.5])
-    ax_c.set_ylim([-0.1, gmax + 0.5])
-    ax_c.set_xlabel('in situ VWC (nearest)', fontsize=FS, fontweight=FW)
-    ax_c.set_ylabel('retrieved VWC', fontsize=FS, fontweight=FW)
-    ax_c.tick_params(axis='both', labelsize=FS)
-    plt.setp(ax_c.get_xticklabels(), fontweight=FW)
-    plt.setp(ax_c.get_yticklabels(), fontweight=FW)
-    ax_c.legend(loc='lower right', prop={'weight': FW, 'size': FS})
-    fig_c.suptitle(f'bpp: {bpp} - {"+".join(RONs)} - {t_days} - {ANNO}',
-                   fontsize=FS, fontweight=FW, y=0.96)
-    fig_c.savefig(f'{out_fig}/regress_pixels_field_bpp_{bpp}_{"_".join(RONs)}_{t_days}_{TYPE}.png',
-                  dpi=200, bbox_inches='tight')
-    plt.close(fig_c)

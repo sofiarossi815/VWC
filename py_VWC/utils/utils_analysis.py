@@ -1049,13 +1049,23 @@ def regression_by_date(merged_df, x_col, y_col, xlabel, ylabel, out_dir, out_pre
 
         out_path = f'{out_dir}/{out_prefix}_{date_val}.png'
         stats = None
-        if n >= min_points:
-            stats = density_plot_regression_no_outliers(
-                sub_valid[x_col], sub_valid[y_col],
-                xlabel=xlabel, ylabel=ylabel,
-                title=f'{title_prefix} - {date_val}',
-                out_path=out_path, n_bins=n_bins
-            )
+        if n >= min_points and sub_valid[x_col].nunique() < 2:
+            # es. CWC = 0 su tutti i campi fuori stagione: la retta non è definita
+            print(f"Data {date_val}: {x_col} uguale su tutti i {n} campi, plot saltato.")
+        elif n >= min_points:
+            try:
+                stats = density_plot_regression_no_outliers(
+                    sub_valid[x_col], sub_valid[y_col],
+                    xlabel=xlabel, ylabel=ylabel,
+                    title=f'{title_prefix} - {date_val}',
+                    out_path=out_path, n_bins=n_bins
+                )
+            except ValueError as e:
+                # x costante dopo la rimozione degli outlier
+                if 'identical' not in str(e):
+                    raise
+                plt.close('all')
+                print(f"Data {date_val}: {x_col} uguale su tutti i campi dopo gli outlier, plot saltato.")
         else:
             print(f"Data {date_val}: solo {n} punti validi (campi), plot saltato.")
 

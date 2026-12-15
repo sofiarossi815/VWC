@@ -554,10 +554,17 @@ def run_dynamic_masking_test_bpp(stack_vv, stack2mask, bare2veg_map, att2vol_map
 Funzione ottenuta spacchettando run_dynamic_atten_volume_V3() per ottenere solo la data del passaggio ATT -> VOL
 imponendo anche un limite sulla fase di crescita iniziale
 '''
-def _vh_jump_ok(stack_vh, jump_max_db):
+def _vh_jump_ok(stack_vh, jump_max_db, jump_ref_days=None, jump_cap_db=None):
     """Generatore (V18): per t = 0..T-1 restituisce la maschera 2D True dove il salto
-    VH(t) - ultimo VH valido prima di t <= jump_max_db (in dB). NaN (VH mancante a t o nessun VH
-    precedente) -> True, cioè il frame non viene scartato. Memoria: un frame alla volta."""
+    VH(t) - ultimo VH valido prima di t <= soglia (in dB). NaN (VH mancante a t o nessun VH
+    precedente) -> True, cioè il frame non viene scartato. Memoria: un frame alla volta.
+    Soglia fissa (V18-V20): jump_max_db.
+    (V21) jump_ref_days: soglia a tasso, jump_max_db ogni jump_ref_days giorni tra t e l'ultimo VH valido
+        (soglia = jump_max_db * dt / jump_ref_days), limitata a jump_cap_db se dato.
+        Con 5 dB, 6 giorni e tetto 10 dB: 6 giorni -> 5 dB, 12 giorni o più -> 10 dB."""
+    rate = jump_ref_days is not None
+    if rate:
+        days = ((stack_vh.time.values - stack_vh.time.values[0]) / np.timedelta64(1, "D")).astype(np.float64)
     last = None
     for t in range(len(stack_vh.time)):
         v = stack_vh.isel(time=t).values.astype(np.float32)
@@ -566,10 +573,21 @@ def _vh_jump_ok(stack_vh, jump_max_db):
         if last is None:
             ok = np.ones(v_db.shape, dtype=bool)
             last = np.full(v_db.shape, np.nan, dtype=np.float32)
+            last_day = np.full(v_db.shape, np.nan, dtype=np.float64)
         else:
-            ok = ~((v_db - last) > jump_max_db)
+            if rate:
+                thr = jump_max_db * (days[t] - last_day) / jump_ref_days
+                if jump_cap_db is not None:
+                    thr = np.minimum(thr, jump_cap_db)
+            else:
+                thr = jump_max_db
+            with np.errstate(invalid="ignore"):
+                ok = ~((v_db - last) > thr)
         yield ok
-        last = np.where(np.isfinite(v_db), v_db, last)
+        valid = np.isfinite(v_db)
+        last = np.where(valid, v_db, last)
+        if rate:
+            last_day = np.where(valid, days[t], last_day)
 
 
 def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, min_frames_after=3,
@@ -702,6 +720,173 @@ def run_dynamic_att2vol_V2(stack_vh_masked, bare2veg=None, min_frames_before=3, 
     calib_t_map  = calib_t_map.fillna(nodata_val)
     calib_t2_map  = calib_t2_map.fillna(nodata_val)
     calib_t3_map  = calib_t3_map.fillna(nodata_val)
+
+    if return_source:
+        return calib_t_map.compute(), calib_t2_map.compute(), calib_t3_map.compute(), source
+    return calib_t_map.compute(), calib_t2_map.compute(), calib_t3_map.compute()
+
+
+def run_dynamic_att2vol_V3(stack_vh_masked, bare2veg=None, min_frames_before=3, frames_after=5, min_vol_after=3,
+                           fallback_min_nonvol=None, return_source=False,
+                           stack_vh=None, jump_max_db=None, nodata_not_nonvol=False,
+                           veg2bare=None, fallback_tm1_nonvol=False,
+                           jump_ref_days=None, jump_cap_db=None, fallback_tm1_notvol=False):
+    """
+    (V19) Come run_dynamic_att2vol_V2, ma la condizione DOPO l'inizio è "min_vol_after su frames_after"
+    invece di min_frames_after frame di volume consecutivi:
+      - il frame t (primo frame di volume, att->vol = t-1) deve essere di volume (classe 2);
+      - almeno min_vol_after dei frames_after frame t .. t+frames_after-1 devono essere di volume.
+    Con frames_after = min_vol_after la regola coincide con la V2 (frame consecutivi).
+    Fine della serie (finestra troncata): se dopo t restano meno di frames_after frame si usano quelli
+        disponibili, purché siano almeno min_vol_after (con min_vol_after frame restanti servono tutti di
+        volume, come nella V2): nessun inizio valutato dalla V2 viene escluso.
+    Invariati rispetto alla V2: min_frames_before frame non volume prima di t, vincolo t > bare2veg, ripiego
+    fallback_min_nonvol (seconda passata solo sui pixel senza att->vol, con la stessa condizione dopo t),
+    controllo del salto di VH (stack_vh + jump_max_db), nodata_not_nonvol, valori restituiti.
+    Motivazione: nella barbabietola e nel pomodoro la classe volume è frammentata (singoli frame non volume
+    dentro la fase di volume) e la regola dei 3 consecutivi non scatta; simulazione su Rur 2021-2025 e
+    Tavoliere 2017-2025 (analysis_att2vol_rule_largescale.py): pixel con att2vol 47 -> 64% (barbabietola),
+    52 -> 68% (pomodoro), 4.3 -> 7.1% (grano tenero), 2.7 -> 4.1% (cereali vernini).
+    (V20) veg2bare (mappa di indici del veg2bare dello stesso ciclo, NaN o -9999 = assente): l'inizio t deve
+        essere prima del veg2bare (t < veg2bare), così l'att->vol resta nella stagione del ciclo. Caso: con il
+        ciclo 1 esteso a dicembre (M_FINE = 12) il grano SENSAGRI 2018 D124 (Frum_E18, F18, G18) prendeva
+        nel ciclo 1 l'inizio di volume di ottobre della coltura successiva, dopo il veg2bare di giugno-luglio.
+    (V20) fallback_tm1_nonvol=True: nel ripiego anche il frame t-1 (il frame att->vol) deve essere non volume;
+        un frame di volume è tollerato solo in t-3 o t-2. Caso: Frum_D18 e Frum_B18 (D124 2018): finestra
+        scartata a t per un salto di VH di +9 dB, poi a t+1 il ripiego accettava una finestra con il frame di
+        volume dopo il salto in t-1 e lo usava come att->vol (salto t-1 -> t circa 0 dB).
+    (V21) jump_ref_days, jump_cap_db: soglia del salto di VH a tasso (vedi _vh_jump_ok): jump_max_db ogni
+        jump_ref_days giorni, al massimo jump_cap_db. Caso: ISAFORM 2022 D124 (pomodoro, solo S1A, 12 giorni)
+        +6.6 dB in 12 giorni scartato dalla soglia fissa di 5 dB; con il tasso è accettato dalla regola
+        standard con att->vol su un frame non volume, mentre Frum_D18 (+9.2 dB in 6 giorni) resta scartato.
+    (V21) fallback_tm1_notvol=True (sostituisce fallback_tm1_nonvol): nel ripiego il frame t-1 non deve essere
+        di volume (non volume o mancante) e l'att->vol è l'ultimo frame NON volume tra t-1 e t-min_frames_before
+        (t-1 se non volume, altrimenti t-2, ...); calib_t2/t3 sono i due frame precedenti a quello. Così l'att->vol
+        cade sempre su un frame osservato non volume. Caso: con fallback_tm1_nonvol il 96% dei pixel di pomodoro
+        tolti al ripiego aveva t-1 mancante, non di volume (simulazione Tavoliere 2017-2025).
+    """
+    if min_vol_after > frames_after:
+        raise ValueError("min_vol_after non può superare frames_after")
+    if fallback_tm1_nonvol and fallback_tm1_notvol:
+        raise ValueError("fallback_tm1_nonvol e fallback_tm1_notvol sono alternativi")
+    is_vol, not_vol = _vol_states(stack_vh_masked)
+    if nodata_not_nonvol:
+        not_vol = stack_vh_masked == 1
+    n_time = len(stack_vh_masked.time)
+    use_jump = stack_vh is not None and jump_max_db is not None
+    if use_jump:
+        if len(stack_vh.time) != n_time or not np.array_equal(stack_vh.time.values, stack_vh_masked.time.values):
+            stack_vh = stack_vh.reindex(time=stack_vh_masked.time)
+        if jump_ref_days is not None:
+            logging.info(f"att->vol: finestre scartate se il salto di VH supera {jump_max_db} dB ogni "
+                         f"{jump_ref_days} giorni (tetto {jump_cap_db} dB)")
+        else:
+            logging.info(f"att->vol: finestre scartate se il salto di VH supera {jump_max_db} dB")
+    calib_t_map = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
+    calib_t2_map = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
+    calib_t3_map = xr.full_like(stack_vh_masked.isel(time=0), np.nan, dtype=np.float32).drop_vars('time')
+
+    if bare2veg is not None:
+        bare2veg_ref = bare2veg.reindex_like(stack_vh_masked.isel(time=0), method="nearest")
+        bare2veg_vals = bare2veg_ref.values.copy().astype(np.float32)
+        bare2veg_vals[bare2veg_vals == -9999] = np.nan
+        bare2veg_da = xr.DataArray(bare2veg_vals, coords=calib_t_map.coords, dims=calib_t_map.dims)
+
+    if veg2bare is not None:
+        # stessa griglia del bare2veg (reindex sul primo frame dello stack di classe, come sopra)
+        v2b_ref = veg2bare.reindex_like(stack_vh_masked.isel(time=0), method="nearest") \
+            if isinstance(veg2bare, xr.DataArray) else veg2bare
+        v2b_vals = np.asarray(v2b_ref.values if hasattr(v2b_ref, "values") else v2b_ref, dtype=np.float32).copy()
+        v2b_vals[v2b_vals == -9999] = np.nan
+        if v2b_vals.shape != calib_t_map.shape:
+            raise ValueError(f"veg2bare {v2b_vals.shape} diversa dalla griglia {calib_t_map.shape}")
+        # nessun veg2bare -> nessun limite superiore
+        veg2bare_da = xr.DataArray(np.where(np.isfinite(v2b_vals), v2b_vals, np.inf),
+                                   coords=calib_t_map.coords, dims=calib_t_map.dims)
+        logging.info("att->vol: inizio solo prima del veg2bare del ciclo")
+
+    logging.info(f"Individuazione transizione att->vol (V3: frame t di volume e almeno {min_vol_after} "
+                 f"su {frames_after} frame di volume da t)...")
+
+    def _jump_masks():
+        gen = _vh_jump_ok(stack_vh, jump_max_db, jump_ref_days, jump_cap_db)
+        for _ in range(min_frames_before):
+            next(gen)
+        return gen
+
+    def _as_da(arr):
+        return xr.DataArray(arr, coords=calib_t_map.coords, dims=calib_t_map.dims)
+
+    def _after_ok(t):
+        """Frame t di volume e almeno min_vol_after di volume in t .. t+frames_after-1 (troncata a fine serie)."""
+        n_vol = sum(is_vol.isel(time=t + k).astype(np.int8) for k in range(min(frames_after, n_time - t)))
+        return is_vol.isel(time=t) & (n_vol >= min_vol_after)
+
+    def _passata(before_ok, n_jump_rejected, att_idx=None):
+        nonlocal calib_t_map, calib_t2_map, calib_t3_map
+        jumps = _jump_masks() if use_jump else None
+        # ultimo inizio valutabile: almeno min_vol_after frame da t alla fine della serie (come la V2)
+        for t in range(min_frames_before, n_time - min_vol_after + 1):
+            mask_today = before_ok(t) & _after_ok(t) & calib_t_map.isnull()
+            if bare2veg is not None:
+                mask_today = mask_today & (t > bare2veg_da) & bare2veg_da.notnull()
+            if veg2bare is not None:     # (V20) inizio prima del veg2bare del ciclo
+                mask_today = mask_today & (t < veg2bare_da)
+            if use_jump:
+                jump_ok = _as_da(next(jumps))
+                n_jump_rejected |= (mask_today & ~jump_ok).values
+                mask_today = mask_today & jump_ok
+            if mask_today.any():
+                # att->vol = t-1 (regola standard); (V21) nel ripiego con fallback_tm1_notvol: att_idx(t)
+                a = t - 1 if att_idx is None else _as_da(att_idx(t))
+                calib_t_map = calib_t_map.where(~mask_today, a)
+                calib_t2_map = calib_t2_map.where(~mask_today, a - 1)
+                calib_t3_map = calib_t3_map.where(~mask_today, a - 2)
+
+    n_jump_rejected = np.zeros(calib_t_map.shape, dtype=bool)
+    # regola standard: tutti i min_frames_before frame prima di t non volume
+    _passata(lambda t: _window_ok(t, [(-k, not_vol) for k in range(1, min_frames_before + 1)]), n_jump_rejected)
+    n_standard = int(np.sum(np.isfinite(calib_t_map.values)))
+    source = np.where(np.isfinite(calib_t_map.values), 0, -9999).astype(np.int16)
+
+    # ripiego: solo sui pixel senza att->vol, almeno fallback_min_nonvol frame non volume prima di t
+    if fallback_min_nonvol is not None:
+        logging.info(f"Ripiego att->vol: almeno {fallback_min_nonvol} su {min_frames_before} frame non volume prima...")
+        def _before_fallback(t):
+            ok = sum(not_vol.isel(time=t - k).astype(np.int8)
+                     for k in range(1, min_frames_before + 1)) >= fallback_min_nonvol
+            if fallback_tm1_nonvol:      # (V20) frame att->vol t-1 non volume anche nel ripiego
+                ok = ok & not_vol.isel(time=t - 1)
+            if fallback_tm1_notvol:      # (V21) frame t-1 non di volume (non volume o mancante)
+                ok = ok & ~is_vol.isel(time=t - 1)
+            return ok
+
+        def _last_nonvol(t):
+            """(V21) indice dell'ultimo frame non volume tra t-1 e t-min_frames_before (-1 se nessuno)."""
+            idx = np.full(calib_t_map.shape, -1, dtype=np.int32)
+            for k in range(min_frames_before, 0, -1):
+                idx = np.where(not_vol.isel(time=t - k).values, t - k, idx)
+            return idx
+
+        _passata(_before_fallback, n_jump_rejected, att_idx=_last_nonvol if fallback_tm1_notvol else None)
+        source[np.isfinite(calib_t_map.values) & (source == -9999)] = 1
+        logging.info(f"att->vol: {n_standard} pixel con la regola standard, "
+                     f"{int((source == 1).sum())} aggiunti dal ripiego")
+
+    if use_jump:
+        logging.info(f"att->vol: {int(n_jump_rejected.sum())} pixel con almeno una finestra scartata per salto "
+                     f"di VH > {jump_max_db} dB, di cui {int((n_jump_rejected & np.isfinite(calib_t_map.values)).sum())} "
+                     f"con att->vol trovato in una data successiva")
+    n_detected = np.sum(np.isfinite(calib_t_map.values))
+    logging.info(f"att->vol: {n_detected} pixel rilevati.")
+    if n_detected > 0:
+        vals = calib_t_map.values[np.isfinite(calib_t_map.values)]
+        logging.info(f"  Frame  min:{vals.min():.0f}, median:{np.median(vals):.0f}, max:{vals.max():.0f}")
+
+    nodata_val = -9999
+    calib_t_map = calib_t_map.fillna(nodata_val)
+    calib_t2_map = calib_t2_map.fillna(nodata_val)
+    calib_t3_map = calib_t3_map.fillna(nodata_val)
 
     if return_source:
         return calib_t_map.compute(), calib_t2_map.compute(), calib_t3_map.compute(), source

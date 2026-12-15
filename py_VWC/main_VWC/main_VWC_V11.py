@@ -222,6 +222,83 @@ Revisione _V18 (02/12/2026): regola att2vol con condizione sui valori di VH (out
       statistiche in situ invariate (SARAGRI r 0.67, RMSE 0.82; SENSAGRI frumento r 0.55, RMSE 0.67 ->
       0.66), perché alpha2 manca e, dove c è, il 33-55% dei valori aggiunti è negativo (VV sopra il
       suolo nudo previsto). Scartata: nessuno dei due modelli descrive il frumento in quella fase.
+
+Revisione _V19 (14/12/2026): regola att2vol "3 su 5" dopo l inizio (output _V19, test).
+- Caso: barbabietola SARSense 2019 (F01, F04, F47) e larga scala Rur 2021-2025 / Tavoliere 2017-2025: nella
+      barbabietola e nel pomodoro la classe volume (ScattClass 2) è frammentata, con singoli frame non
+      volume dentro la fase di volume; la regola V18 (3 frame di volume consecutivi) non scatta e il VWC
+      resta quello del suolo attenuato (~0 nella barbabietola 2019). Con la V18 hanno att2vol il 47% dei
+      pixel di barbabietola a Rur (A88: 17-52% per anno) e il 52% del pomodoro al Tavoliere (A146 2017: 2%).
+- ATT2VOL_RULE = 'V3' -> run_dynamic_att2vol_V3: frame t (primo di volume) di classe 2 e almeno
+      ATT2VOL_MIN_VOL_AFTER (3) frame di volume tra i ATT2VOL_FRAMES_AFTER (5) frame t..t+4; a fine serie
+      finestra troncata (almeno 3 frame disponibili). Invariati: 3 frame non volume prima (ripiego 2 su 3),
+      vincolo t > bare2veg, salto di VH <= 5 dB, classe 0/mancante non conta come non volume.
+      ATT2VOL_RULE = 'V2' riproduce la V18.
+- Simulazione sui pixel delle carte colturali (analysis_VWC/analysis_att2vol_rule_largescale.py, accordo con
+      le mappe V18 99.8%): pixel con att2vol V18 -> V19 barbabietola 47 -> 64%, grano tenero 4.3 -> 7.1%
+      (Rur 2021-2025); pomodoro 52 -> 68%, cereali vernini 2.7 -> 4.1% (Tavoliere 2017-2025).
+      Varianti scartate: "2 consecutivi" e "2 su 3" (grano tenero fino a 11-16%, Rur 2021 fino al 34%);
+      filtro o regola condizionata sulla correlazione r(VH, VH/VV) nei 60 giorni dopo il bare2veg
+      (analysis_VWC/analysis_att2vol_corr_cross.py): riduce gli att2vol nel grano ma richiede 60 giorni di
+      dati e non è valutabile con la rivisita a 12 giorni (2022-2024) e su A15.
+- M_FINE = 12 (fino a V18: 10): il ciclo 1 va da novembre dell anno precedente a dicembre (il ciclo 2 si
+      estende di months_extend mesi, fino a giugno dell anno successivo), per rilevare nel ciclo 1 il
+      veg2bare della barbabietola raccolta a ottobre-dicembre. M_FINE entra nei nomi delle mappe di
+      roughness (mappa_..._{SITO}_12_cycle*.tif invece di _10_): gli script di analisi vanno adattati.
+      Nel run V19 le due modifiche (3 su 5 e M_FINE) sono insieme: le differenze con la V18 non si
+      attribuiscono a una sola delle due.
+- Argomenti opzionali da riga di comando: SITO, ANNI=..., RONS=..., BPP=... (per i run di test).
+
+Revisione _V20 (15/12/2026), regola att2vol 'V3' con due vincoli (analisi del run V19 sul grano SENSAGRI
+2018 D124 e analysis_VWC/analysis_att2vol_fallback_largescale.py):
+- ATT2VOL_BEFORE_VEG2BARE = True: l inizio att2vol deve essere prima del veg2bare dello stesso ciclo. Prima
+      l unico vincolo era t > bare2veg e la ricerca arrivava alla fine dei dati del ciclo: con il ciclo 1 fino
+      a dicembre il grano (Frum_E18, F18, G18) prendeva nel ciclo 1 l inizio di volume di ottobre della coltura
+      successiva (già trovato correttamente nel ciclo 2), dopo il veg2bare di giugno-luglio, e quel
+      riferimento cambiava il VWC di tutta la stagione (fino a 2-4 volte la V18). Lo STEP 5 (veg2bare) è
+      spostato prima dello STEP 4 (att2vol): non dipende dall att2vol. Senza veg2bare nessun limite.
+- ATT2VOL_FALLBACK_TM1_NONVOL = True: nel ripiego anche il frame att2vol t-1 deve essere non volume (volume
+      tollerato solo in t-3 o t-2). Caso Frum_D18 (D124 2018): finestra con t = 8 maggio scartata per un
+      salto di VH di +9 dB; a t = 14 maggio il ripiego accettava 26/4, 2/5 non volume e 8/5 volume e metteva
+      l att2vol l 8 maggio, sul frame di volume dopo il salto (VWC fino a ~30 kg/m2, in situ 2.6).
+      Simulazione (pixel dei campi, asse nov-ott, 3 su 5): campi con >= 50% di pixel con att2vol barbabietola
+      63.2 -> 60.3%, grano tenero 5.1 -> 4.6%, pomodoro 69.3 -> 60.9%, cereali vernini 2.9 -> 2.5%; sui campi
+      SENSAGRI 2018 D124 att2vol Frum_D18 88 -> 0%, Frum_B18 94 -> 6%, Frum_F18 70 -> 12%. La variante del
+      salto misurato dall ultimo frame non volume dà a larga scala quasi nulla e, con t-1 non volume,
+      coincide con questa: non usata.
+
+Revisione _V21 (16/12/2026), regola att2vol 'V3': salto di VH a tasso e ripiego (1c) (analisi del run V20 su
+ISAFORM 2022 e del ripiego sul pomodoro, simulazioni sui pixel delle colture e sui campi in situ):
+- ATT2VOL_JUMP_REF_DAYS = 6, ATT2VOL_JUMP_CAP_DB = 10: la soglia del salto di VH non è più 5 dB fissi ma
+      5 dB ogni 6 giorni tra il frame t e l ultimo VH valido, al massimo 10 dB (6 giorni -> 5 dB, come prima;
+      12 giorni o più -> 10 dB). Caso ISAFORM 2022 D124 (pomodoro, solo S1A): +6.6 dB in 12 giorni scartato
+      dalla soglia fissa e recuperato in V19 solo dal ripiego, con att2vol sul frame di volume; con il tasso
+      la regola standard lo accetta con att2vol sul frame non volume precedente. Frum_D18 (+9.2 dB in 6
+      giorni) resta scartato. Il tetto costa ~100-170 pixel per sito (salti > 10 dB dopo buchi lunghi).
+- ATT2VOL_FALLBACK_TM1_NONVOL = False, ATT2VOL_FALLBACK_TM1_NOTVOL = True (variante (1c)): nel ripiego il
+      frame t-1 non deve essere di volume (non volume o mancante, prima solo non volume) e l att2vol è l ultimo
+      frame non volume tra t-1 e t-3. Con il vincolo V20 il 96% dei pixel di pomodoro tolti al ripiego aveva
+      t-1 mancante, non di volume. L att2vol cade sempre su un frame osservato non volume.
+      Simulazione (soglia a tasso + (1c) contro V20): campi con >= 50% di pixel con att2vol pomodoro 60.9 ->
+      69.7%, barbabietola 60.3 -> 63.3%; Frum_D18 e Frum_B18 (D124 2018) restano 0% e 6%; ISAFORM 2022 D124
+      10 -> 60% dei pixel con att2vol al 29/05. Aperto: grano con classe che oscilla in primavera (Frum_F18,
+      att2vol al 20/05, dopo le misure in situ del 2018).
+
+Revisione _V22 (15/12/2026), regola att2vol 'V3': torna la soglia fissa del salto di VH, resta il ripiego (1c)
+(run V21 su Tavoliere D124 bpp 0.1 2017-2022 e simulazioni sui pixel delle colture e sui campi in situ):
+- ATT2VOL_JUMP_REF_DAYS = None, ATT2VOL_JUMP_CAP_DB = None: soglia del salto di VH di nuovo 5 dB fissi
+      (come V18-V20). La soglia a tasso della V21 accettava su SARAGRI 2022 ESU2 (frumento duro, 12 giorni,
+      solo S1A) un salto di +6.5 dB a metà maggio con att2vol su 7/23 pixel e VWC fino a 7 kg/m2 (RMSE in situ
+      0.78 -> 1.24): stessa ampiezza del salto del pomodoro ISAFORM 2022 all emergenza (+6.6 dB in 12 giorni),
+      quindi nessuna soglia funzione del solo intervallo di giorni li separa.
+- Restano ATT2VOL_FALLBACK_TM1_NOTVOL = True (variante (1c), V21) e ATT2VOL_BEFORE_VEG2BARE = True (V20,
+      vincolo stagionale obbligatorio).
+      Simulazione D124 Tavoliere (campi con >= 50% di pixel con att2vol, pomodoro): 2017 V20 51.6 -> V22 59.9%
+      (= V21); 2022 V20 60.8 = V22 60.8% (V21 71.8%): con la rivisita a 12 giorni i salti > 5 dB del pomodoro
+      restano scartati (ISAFORM 2022 D124 10% dei pixel con att2vol, come V20). Nessun att2vol su frame di
+      volume; Frum_B18/D18 2018 6% e 0% come V20; SARAGRI ESU1-3 0%.
+      Scartate dopo simulazione: V19 + vincolo veg2bare (att2vol sul frame di volume, Frum_B18/D18/F18 8/5) e
+      salti > 5 dB ammessi solo con volume in 4 frame su 5 (att2vol al 2/5 su Frum_B18/D18 2018).
 """
 import os
 import re
@@ -265,18 +342,24 @@ import traceback, gc, time
 DB_NAME = "/home/rossi/PySQLite/sentinel1_metadata.db"
 
 SITO = "Cologne"
+# (V19) argomenti opzionali: python main_VWC_V11.py SITO [ANNI=2017,2019] [RONS=D37,A88] [BPP=0.12]
+#       senza argomenti valgono i valori scritti sotto
+_cli = sys.argv[1:]
+if _cli and '=' not in _cli[0]:
+    SITO = _cli[0]
+_cli_kv = dict(a.split('=', 1) for a in _cli if '=' in a)
 
 SENS = 'S1'
 POL = 'VV'
 
 if SITO == 'ApulianTav':
-    RONs = [ 'A44']
+    RONs = [ 'A146', 'D124', 'A44']
     bpp_list = [0.1]
 
     ANNI = [ 2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
 
 if SITO == 'Cologne':
-    RONs = [ 'D37', 'A88', 'D139']
+    RONs = [ 'D37', 'A88', 'D139', 'A15']
     RONs = ['A15']
     ANNI = [2015, 2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]
 
@@ -288,15 +371,22 @@ if SITO == 'JDS':
     ANNI = [ 2021, 2022, 2023, 2024, 2025]
     bpp_list = [ 0.1, 0.12, 0.14]
 
+if 'ANNI' in _cli_kv:
+    ANNI = [int(a) for a in _cli_kv['ANNI'].split(',')]
+if 'RONS' in _cli_kv:
+    RONs = _cli_kv['RONS'].split(',')
+if 'BPP' in _cli_kv:
+    bpp_list = [float(b) for b in _cli_kv['BPP'].split(',')]
+
 MASKED = 0      # 0 per file GTC originali, 1 per file già mascherati
 MASKED_VH_CLASS = 2   # flag 'masked' nel DB delle mappe di classe VH (*.vh.GTC.ScattClass.img: 0 nodata, 1, 2 = volume)
 if MASKED != 0:
     # VH/VV è calcolato dallo stack VV caricato con MASKED: deve essere quello non mascherato
     raise ValueError("MASKED deve essere 0: il rapporto VH/VV va calcolato da VV e VH non mascherati")
 
-version = '_V18'
+version = '_V22'
 M_INIZIO = 1
-M_FINE = 10     # (R8) definito una sola volta
+M_FINE = 12     # (R8) definito una sola volta; (V19) 12 = ciclo 1 da nov anno-1 a dic anno (fino a V18: 10)
 
 # --- PARAMETRI CICLI COLTURALI ---
 max_cycles      = 2
@@ -310,6 +400,14 @@ ROUGH_EXT_WINDOW_DAYS = 90          # ricerca estesa della roughness: giorni mas
 ATT2VOL_FALLBACK_NONVOL = 2         # ripiego att2vol: frame non volume minimi tra i 3 precedenti (None = nessun ripiego)
 ATT2VOL_JUMP_MAX_DB = 5.0           # (V18) salto massimo di VH (dB) al primo frame di volume rispetto all ultimo VH valido (None = nessun controllo)
 ATT2VOL_NODATA_NOT_NONVOL = True    # (V18) classe 0/mancante non conta come "non volume" nella finestra att2vol
+ATT2VOL_RULE = 'V3'                 # (V19) 'V3' = run_dynamic_att2vol_V3 (3 su 5 dopo l inizio); 'V2' = regola V18 (3 consecutivi)
+ATT2VOL_FRAMES_AFTER = 5            # (V19) frame guardati da t (primo frame di volume) in poi
+ATT2VOL_MIN_VOL_AFTER = 3           # (V19) frame di volume minimi tra quelli guardati (t deve essere di volume)
+ATT2VOL_BEFORE_VEG2BARE = True      # (V20) inizio att2vol solo prima del veg2bare dello stesso ciclo (solo regola 'V3')
+ATT2VOL_FALLBACK_TM1_NONVOL = False # (V20) nel ripiego anche il frame att2vol t-1 deve essere non volume (solo regola 'V3'); V21: sostituito da TM1_NOTVOL
+ATT2VOL_FALLBACK_TM1_NOTVOL = True  # (V21) nel ripiego t-1 non di volume (non volume o mancante), att2vol = ultimo frame non volume tra t-1 e t-3
+ATT2VOL_JUMP_REF_DAYS = None        # (V21) soglia del salto a tasso: ATT2VOL_JUMP_MAX_DB ogni ATT2VOL_JUMP_REF_DAYS giorni (None = soglia fissa)
+ATT2VOL_JUMP_CAP_DB = None          # (V21) tetto della soglia a tasso (dB); (V22) None: soglia fissa ATT2VOL_JUMP_MAX_DB
 MIN_VOLUME_WINDOW = 3               # (S10) frame minimi tra att2vol e vol2att, usato in vol2att e nel merge
 BPP_VOL_RATIO     = 1/5             # b nei pixel con att2vol (suolo attenuato e VWC iniziale) = bpp * BPP_VOL_RATIO (V17; run V16: 1/6; fino a V15 1/3)
 B_VOLUME          = 0.8             # b del modello di volume VH (Taylor), fisso come in V10; None = bpp * BPP_VOL_RATIO
@@ -723,25 +821,39 @@ for ANNO_INIZIO in ANNI:
                     logger.info(f"Date salvate in: {date_run_path}")
 
                 # =============================================================
-                # STEP 4: ATT -> VOL
-                # =============================================================
-                # regola standard (3 non volume + 3 volume) e, solo dove non trova nulla, ripiego
-                # (almeno ATT2VOL_FALLBACK_NONVOL dei 3 frame precedenti non volume)
-                att2vol, att2vol_2, att2vol_3, att2vol_source = run_dynamic_att2vol_V2(
-                    stack_vh_masked_curr, bare2veg=bare2veg,
-                    min_frames_before=3, min_frames_after=3,
-                    fallback_min_nonvol=ATT2VOL_FALLBACK_NONVOL, return_source=True,
-                    stack_vh=stack_vh_curr, jump_max_db=ATT2VOL_JUMP_MAX_DB,
-                    nodata_not_nonvol=ATT2VOL_NODATA_NOT_NONVOL)
-                _report("INFO", f"att2vol {cycle_suffix}: regola standard {int((att2vol_source == 0).sum())} px, "
-                                f"ripiego {int((att2vol_source == 1).sum())} px")
-
-                # =============================================================
                 # STEP 5: VEG -> BARE
+                # (V20) calcolato prima dell att2vol (non dipende dall att2vol), che lo usa come limite superiore
                 # =============================================================
                 veg2bare = run_dynamic_roughness_post_harvest_V2(
                     stack_vv_curr, stack_vhvv_curr, stack_ssm_curr, df_text, df_inc,
                     SENS, POL, calib_start_map=bare2veg, soglia_bare=SOGLIA_BARE)
+
+                # =============================================================
+                # STEP 4: ATT -> VOL
+                # =============================================================
+                # regola standard (3 non volume + volume dopo t) e, solo dove non trova nulla, ripiego
+                # (almeno ATT2VOL_FALLBACK_NONVOL dei 3 frame precedenti non volume).
+                # V2: 3 frame di volume consecutivi; V3 (V19): t di volume e almeno 3 su 5 da t
+                att2vol_kw = dict(bare2veg=bare2veg, min_frames_before=3,
+                                  fallback_min_nonvol=ATT2VOL_FALLBACK_NONVOL, return_source=True,
+                                  stack_vh=stack_vh_curr, jump_max_db=ATT2VOL_JUMP_MAX_DB,
+                                  nodata_not_nonvol=ATT2VOL_NODATA_NOT_NONVOL)
+                if ATT2VOL_RULE == 'V3':
+                    # (V20) inizio prima del veg2bare del ciclo; (V21) salto a tasso e ripiego con t-1 non di volume
+                    att2vol, att2vol_2, att2vol_3, att2vol_source = run_dynamic_att2vol_V3(
+                        stack_vh_masked_curr, frames_after=ATT2VOL_FRAMES_AFTER,
+                        min_vol_after=ATT2VOL_MIN_VOL_AFTER,
+                        veg2bare=(veg2bare if ATT2VOL_BEFORE_VEG2BARE else None),
+                        fallback_tm1_nonvol=ATT2VOL_FALLBACK_TM1_NONVOL,
+                        fallback_tm1_notvol=ATT2VOL_FALLBACK_TM1_NOTVOL,
+                        jump_ref_days=ATT2VOL_JUMP_REF_DAYS, jump_cap_db=ATT2VOL_JUMP_CAP_DB, **att2vol_kw)
+                elif ATT2VOL_RULE == 'V2':
+                    att2vol, att2vol_2, att2vol_3, att2vol_source = run_dynamic_att2vol_V2(
+                        stack_vh_masked_curr, min_frames_after=3, **att2vol_kw)
+                else:
+                    raise ValueError(f"ATT2VOL_RULE non gestita: {ATT2VOL_RULE}")
+                _report("INFO", f"att2vol {cycle_suffix}: regola standard {int((att2vol_source == 0).sum())} px, "
+                                f"ripiego {int((att2vol_source == 1).sum())} px")
 
                 # =============================================================
                 # SALVATAGGIO MAPPE DI TRANSIZIONE

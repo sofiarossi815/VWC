@@ -1,5 +1,6 @@
 """
-Confronto tra versioni del VWC merged (es. V11 / V17 / V18) e le misure in situ.
+Confronto tra versioni del VWC merged (es. V11 / V17 / V18 / V19) e le misure in situ.
+(V19, 14/12/2026) versioni da riga di comando (default V18,V19), orbite A44 e A15, campi SARSense 2019.
 
 Siti: SARAGRI 2022 (frumento, ESU1-3), ISAFORM 2021-2022 (pomodoro), SENSAGRI 2017-2018
 (tutti i campi con biomassa), ICOS Selhausen 2015-2017 (Cologne).
@@ -14,7 +15,7 @@ Output (OUT):
                                  su tutte le coppie e sulle sole coppie comuni a tutte le versioni
 RECALC = False rilegge il CSV senza riestrarre le medie dalle mappe (l'estrazione richiede ~15 min).
 """
-import glob, os, re, warnings
+import glob, os, re, sys, warnings
 import numpy as np, pandas as pd, geopandas as gpd, rasterio
 from rasterio.features import geometry_mask
 from scipy.stats import pearsonr
@@ -22,7 +23,8 @@ warnings.filterwarnings("ignore")
 pd.set_option("display.width", 250); pd.set_option("display.max_rows", 500)
 
 H = "/hav/soil/work/data_SR/VWC"
-VERS = ["V11", "V17", "V18"]       # versioni da confrontare (cartelle output_VWC_<V>)
+# versioni da confrontare (cartelle output_VWC_<V>); da riga di comando: python analysis_insitu_versions.py V18,V19
+VERS = sys.argv[1].split(",") if len(sys.argv) > 1 else ["V18", "V19"]
 TOL = pd.Timedelta("5 days")       # tolleranza SAR - in situ (t_days degli explore)
 OUT = "/home/rossi/VWC/analysis_insitu_versions"
 TAG = "_".join(VERS)
@@ -99,7 +101,7 @@ def estrai():
         rows += [dict(field=str(i), date=d, biom=v) for d, v in zip(s.date, s.VWC_avg)]
     ins_sar = pd.DataFrame(rows).dropna()
     with rasterio.open("/home/rossi/VWC/SARAGRI/SARAGRI_2022_wheat.tif") as s: crop = s.read(1)
-    for ron in ["A146", "D124"]:
+    for ron in ["A146", "D124", "A44"]:
         for bpp in ["0.1", "0.12"]:
             CASES.append(("SARAGRI", 2022, ron, bpp, lambda tr, sh, crs: {str(i): crop == i for i in [1, 2, 3]}, ins_sar))
 
@@ -112,7 +114,7 @@ def estrai():
         ins = pd.DataFrame(dict(field=d.field.astype(str).str.strip(), date=pd.to_datetime(d.data).dt.normalize(),
                                 biom=pd.to_numeric(d.Plant_VWC_Avg_kg_m2, errors="coerce"))).dropna()
         sh_y = shp_isa[(shp_isa.ANNO == y) & shp_isa.name.isin(flds)]
-        for ron in ["A146", "D124"]:
+        for ron in ["A146", "D124", "A44"]:
             for bpp in ["0.1", "0.12"]:
                 CASES.append(("ISAFORM", y, ron, bpp, (lambda s: lambda tr, sh, crs: poly_masks(s, "name", tr, sh, crs))(sh_y), ins))
 
@@ -134,7 +136,7 @@ def estrai():
             # come explore_SENSAGRI_v2: merge_asof sulla serie completa del Ref (più righe Ref_N -> tutte)
             rows += [dict(field=ref, date=d, biom=v) for d, v in zip(lg.date, lg.biom)]
         ins = pd.DataFrame(rows).dropna().drop_duplicates(["field", "date"])
-        for ron in ["A146", "D124"]:
+        for ron in ["A146", "D124", "A44"]:
             for bpp in ["0.1", "0.12"]:
                 CASES.append(("SENSAGRI", y, ron, bpp, (lambda s: lambda tr, sh, crs: poly_masks(s, "Ref", tr, sh, crs))(shp), ins))
 
@@ -146,14 +148,29 @@ def estrai():
         s = ic[ic.Date.dt.year == y]
         ins = s.groupby("Date", as_index=False).VWC_kg_m2_avg.mean().rename(columns={"Date": "date", "VWC_kg_m2_avg": "biom"}).assign(field="ICOS")
         crop_y = ",".join(s.CROP.dropna().astype(str).str.strip().unique())
-        for ron in ["D37", "A88", "D139"]:
+        for ron in ["D37", "A88", "D139", "A15"]:
             for bpp in ["0.12", "0.14"]:
                 CASES.append((f"ICOS ({crop_y})", y, ron, bpp, lambda tr, sh, crs: poly_masks(icos_shp, "nm", tr, sh, crs), ins))
+
+    # SARSense 2019 (barbabietola F01, F04, F47 e altri campi): SARSENSE_VWC_org_agg.xlsx (FID + una colonna
+    # per data), poligoni Field_ID del land use SARSense 2019, come explore_SARSENSE_ICOS_rur.py
+    sb = pd.read_excel("/home/rossi/VWC/SARSense/SARSENSE_VWC_org_agg.xlsx")
+    sb["FID"] = sb.FID.astype(str).str.strip()
+    CROPS_SARS = dict(zip(sb.FID.str.lower(), sb.CROP.astype(str).str.strip()))
+    ins = sb.drop(columns="CROP").melt(id_vars="FID", var_name="date", value_name="biom")
+    ins = ins.assign(field=ins.FID, date=pd.to_datetime(ins.date, errors="coerce"),
+                     biom=pd.to_numeric(ins.biom, errors="coerce"))[["field", "date", "biom"]].dropna()
+    sars_shp = gpd.read_file("/home/rossi/VWC/SARSense/shapefiles/landuse_upd_SARSense_2019.shp")
+    sars_shp = sars_shp[sars_shp.Field_ID.astype(str).str.strip().isin(sb.FID)].assign(
+        nm=lambda g: g.Field_ID.astype(str).str.strip())
+    for ron in ["D37", "A88", "D139", "A15"]:
+        for bpp in ["0.12", "0.14"]:
+            CASES.append(("SARSense", 2019, ron, bpp, lambda tr, sh, crs: poly_masks(sars_shp, "nm", tr, sh, crs), ins))
 
     # ------------------------------------------------------------------ calcolo
     ALL = []
     for site, y, ron, bpp, mfn, ins in CASES:
-        sitedir = "Cologne" if site.startswith("ICOS") else "ApulianTav"
+        sitedir = "Cologne" if site.startswith(("ICOS", "SARSense")) else "ApulianTav"
         files = {V: merged_files(V, sitedir, ron, bpp, y) for V in VERS}
         ref = next((f for V in VERS for f in files[V].values()), None)
         if ref is None: continue
@@ -167,7 +184,8 @@ def estrai():
         print(f"{site} {y} {ron} {bpp}: campi {len(masks)}, " + ", ".join(f"{V} {len(files[V])} date" for V in VERS))
 
     A = pd.concat(ALL, ignore_index=True)
-    A["crop"] = [CROPS_SENS.get((y, f.lower()), "") if s == "SENSAGRI" else "" for s, y, f in zip(A.site, A.year, A.field)]
+    A["crop"] = [CROPS_SENS.get((y, f.lower()), "") if s == "SENSAGRI" else
+                 CROPS_SARS.get(f.lower(), "") if s == "SARSense" else "" for s, y, f in zip(A.site, A.year, A.field)]
     A.to_csv(CSV, index=False)
     print("salvato", CSV, len(A))
 
@@ -178,6 +196,7 @@ if RECALC or not os.path.exists(CSV):
 A = pd.read_csv(CSV, parse_dates=["date", "date_biom"])
 A["site0"] = A.site.str.replace(r" \(.*", "", regex=True)
 A.loc[A.site0 == "SENSAGRI", "site0"] = "SENSAGRI " + A.crop.fillna("")
+A.loc[A.site0 == "SARSense", "site0"] = "SARSense " + A.crop.fillna("")
 
 
 def st(g):
@@ -217,11 +236,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-BPP_PLOT = {"SARAGRI": 0.12, "ISAFORM": 0.12, "SENSAGRI Wheat": 0.12, "ICOS": 0.12}
+BPP_PLOT = {"SARAGRI": 0.1, "ISAFORM": 0.1, "SENSAGRI Wheat": 0.1, "ICOS": 0.12, "SARSense Sugar beet": 0.12}   # Tavoliere bpp 0.1, Rur 0.12
 SITE_LABEL = {"SARAGRI": "SARAGRI 2022 – frumento", "ISAFORM": "ISAFORM 2021-22 – pomodoro",
-              "SENSAGRI Wheat": "SENSAGRI 2017-18 – frumento", "ICOS": "ICOS 2015-17 – cereali, barbabietola"}
+              "SENSAGRI Wheat": "SENSAGRI 2017-18 – frumento", "ICOS": "ICOS 2015-17 – cereali, barbabietola",
+              "SARSense Sugar beet": "SARSense 2019 – barbabietola"}
 VER_COLOR = dict(zip(VERS, ["#257de0", "#f47230", "#00b894", "#7a5af8"]))
-RON_MARKER = {"A146": "o", "D124": "s", "D37": "o", "A88": "s", "D139": "D"}
+RON_MARKER = {"A146": "o", "D124": "s", "A44": "^", "D37": "o", "A88": "s", "D139": "D", "A15": "^"}
 AX_MAX = 5.0
 plt.rcParams["font.family"] = "sans-serif"
 plt.rcParams["font.sans-serif"] = ["Arial", "Liberation Sans", "DejaVu Sans"]

@@ -173,7 +173,7 @@ def plot_crop_series(crop, series, group_label=None, file_tag=''):
             n_txt.append(f"{key}: {d[key]['RASTER_ID'].nunique()}")
             rows.append(q.reset_index().assign(anno=anno, fonte=key))
         ax.set_title(f'{anno}', fontsize=10 * FS)
-        ax.text(0.99, 0.98, 'campi  ' + '  '.join(n_txt), transform=ax.transAxes, ha='right', va='top',
+        ax.text(0.99, 0.98, 'fields  ' + '  '.join(n_txt), transform=ax.transAxes, ha='right', va='top',
                 fontsize=6.5 * FS, color='#444')
         ax.set_xlim(pd.Timestamp(anno, 1, 1), pd.Timestamp(anno, 12, 31))
         ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=[1, 3, 5, 7, 9, 11]))
@@ -198,8 +198,8 @@ def plot_crop_series(crop, series, group_label=None, file_tag=''):
     fig.legend([handles[l] for l in labs], labs, loc='upper center', ncol=len(labs), fontsize=8 * FS,
                bbox_to_anchor=(0.5, 1.0), frameon=False)
     fig.suptitle(f'{SITO} - {crop}' + (f' - {group_label}' if group_label else '')
-                 + f': VWC SAR ({TYPE}, bpp={bpp}) e CWC S2 per campo '
-                 + ('(media ± std tra i campi)' if SERIES_STAT == 'mean' else '(mediana e 25-75% tra i campi)'),
+                 + f': VWC SAR ({TYPE}, bpp={bpp}) and CWC S2 by field '
+                 + ('(mean ± std of the fields)' if SERIES_STAT == 'mean' else '(median and 25-75% tof the fields)'),
                  fontsize=11 * FS, y=1.04)
     fig.tight_layout()
     cf = crop.replace(' ', '_')
